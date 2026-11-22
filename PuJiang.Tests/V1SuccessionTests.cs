@@ -6,6 +6,38 @@ using Xunit;
 namespace PuJiang.Tests;
 public sealed class V1SuccessionTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Delete_heir_branch_preserves_birth_identity_parents_spouse_and_detached_descendant(bool detachHeir)
+    {
+        var (db,g,l,f,fp,child,birth,target,tp,desc)=await Setup();using var owned=db;var spouses=new SpouseApplication(new IsolatedSpouseStore(db));
+        var childWife=await spouses.AddAsync(new(Guid.NewGuid(),g,l,child,birth,RootNameMode.Named,"虚构丙配偶"));var heirWife=await spouses.AddAsync(new(Guid.NewGuid(),g,l,target,tp,RootNameMode.Named,"虚构嗣母"));
+        var app=new SuccessionApplication(new IsolatedSuccessionStore(db));var pre=await app.PreviewAsync(g,l,child,birth,tp);var heir=await app.CreateAsync(new(Guid.NewGuid(),g,l,child,birth,tp,pre.Evidence));
+        var children=new ChildApplication(new IsolatedChildStore(db));var second=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,child,heir.HeirPlacementId,RootNameMode.Named,"冯保留子",1,3,2));var branches=new BranchApplication(new IsolatedBranchStore(db));var orders=new ChildOrderApplication(new IsolatedChildOrderStore(db));var descendants=await orders.ReadAsync(g,l,heir.HeirPlacementId);
+        await branches.DetachAsync(new(Guid.NewGuid(),g,l,second.PersonId,second.PlacementId,heir.HeirPlacementId,descendants.Revision,descendants.Evidence));
+        if(detachHeir){var group=await orders.ReadAsync(g,l,tp);await branches.DetachAsync(new(Guid.NewGuid(),g,l,child,heir.HeirPlacementId,tp,group.Revision,group.Evidence));}
+        var preview=await branches.PreviewDeleteAsync(g,l,child,heir.HeirPlacementId);Assert.NotNull(preview.HeirNotice);Assert.Contains("保留",preview.HeirNotice);Assert.DoesNotContain("冯嗣子",preview.People);Assert.Contains("冯后代",preview.People);Assert.DoesNotContain("虚构丙配偶",preview.Spouses);
+        var cmd=new DeleteBranch(Guid.NewGuid(),g,l,child,heir.HeirPlacementId,preview.Evidence);await branches.DeleteAsync(cmd);await branches.DeleteAsync(cmd);
+        await using(var c=db.OpenContext()) {Assert.False(await c.Placements.AnyAsync(x=>x.Id==heir.HeirPlacementId));Assert.False(await c.Successions.AnyAsync(x=>x.Id==heir.SuccessionId));Assert.True(await c.Placements.AnyAsync(x=>x.Id==birth && x.PersonId==child));Assert.True(await c.People.AnyAsync(x=>x.Id==child));Assert.True(await c.BiologicalParents.AnyAsync(x=>x.ChildId==child && x.ParentId==f && x.Role==ParentRole.Father));Assert.True(await c.SpouseUnions.AnyAsync(x=>x.FatherId==child && x.SpouseId==childWife.PersonId));Assert.True(await c.SpouseUnions.AnyAsync(x=>x.FatherId==target && x.SpouseId==heirWife.PersonId));Assert.True(await c.Placements.AnyAsync(x=>x.Id==second.PlacementId && x.ParentPlacementId==null));Assert.True(await c.BiologicalParents.AnyAsync(x=>x.ChildId==second.PersonId && x.ParentId==child));Assert.False(await c.Placements.AnyAsync(x=>x.PersonId==desc));}
+        var projected=await children.ReadAsync(g,l);Assert.Contains(projected,x=>x.PlacementId==birth && x.PositionKind==ChildPositionKind.Ordinary);Assert.DoesNotContain(projected,x=>x.PersonId==desc);
+    }
+    [Fact]
+    public async Task Delete_heir_branch_rolls_back_and_rejects_stale_confirmation()
+    {
+        var (db,g,l,f,fp,child,birth,target,tp,desc)=await Setup();using var owned=db;var app=new SuccessionApplication(new IsolatedSuccessionStore(db));var pre=await app.PreviewAsync(g,l,child,birth,tp);var heir=await app.CreateAsync(new(Guid.NewGuid(),g,l,child,birth,tp,pre.Evidence));var branches=new BranchApplication(new IsolatedBranchStore(db));var preview=await branches.PreviewDeleteAsync(g,l,child,heir.HeirPlacementId);var cmd=new DeleteBranch(Guid.NewGuid(),g,l,child,heir.HeirPlacementId,preview.Evidence);
+        await using(var c=db.OpenContext())await c.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailHeirDelete BEFORE DELETE ON Placements BEGIN SELECT RAISE(ABORT, 'injected'); END");
+        await Assert.ThrowsAnyAsync<Exception>(()=>branches.DeleteAsync(cmd));await using(var c=db.OpenContext()){Assert.True(await c.Successions.AnyAsync(x=>x.Id==heir.SuccessionId));Assert.True(await c.Placements.AnyAsync(x=>x.Id==heir.HeirPlacementId));Assert.True(await c.Placements.AnyAsync(x=>x.PersonId==desc));}Assert.False(await branches.HasDeleteReceiptAsync(cmd.OperationId));
+        await using(var c=db.OpenContext())await c.Database.ExecuteSqlRawAsync("DROP TRIGGER FailHeirDelete");await new SpouseApplication(new IsolatedSpouseStore(db)).AddAsync(new(Guid.NewGuid(),g,l,target,tp,RootNameMode.Named,"虚构嗣母"));await Assert.ThrowsAsync<InvalidOperationException>(()=>branches.DeleteAsync(cmd));
+        await using var c2=db.OpenContext();Assert.True(await c2.Successions.AnyAsync(x=>x.Id==heir.SuccessionId));Assert.True(await c2.Placements.AnyAsync(x=>x.Id==heir.HeirPlacementId));
+    }
+    [Fact]
+    public async Task Delete_heir_branch_rejects_nested_succession_without_touching_data()
+    {
+        var (db,g,l,f,fp,child,birth,target,tp,desc)=await Setup();using var owned=db;var app=new SuccessionApplication(new IsolatedSuccessionStore(db));var pre=await app.PreviewAsync(g,l,child,birth,tp);var heir=await app.CreateAsync(new(Guid.NewGuid(),g,l,child,birth,tp,pre.Evidence));
+        await using(var c=db.OpenContext()){var place=await c.Placements.SingleAsync(x=>x.PersonId==desc);var extra=Guid.NewGuid();c.Placements.Add(new Placement(extra,l,desc,tp,2));c.Successions.Add(new Succession(Guid.NewGuid(),l,desc,place.Id,extra,target,tp,null));await c.SaveChangesAsync();}
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>new BranchApplication(new IsolatedBranchStore(db)).PreviewDeleteAsync(g,l,child,heir.HeirPlacementId));await using var verify=db.OpenContext();Assert.Equal(2,await verify.Successions.CountAsync());Assert.True(await verify.Placements.AnyAsync(x=>x.Id==heir.HeirPlacementId));
+    }
     [Fact]
     public async Task Detach_and_reattach_preserve_identity_parents_and_descendants()
     {

@@ -136,13 +136,14 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
     {
         var referenced = await db.Placements.AnyAsync(x => x.LineageId == lineageId && x.PersonId == personId, ct) ||
             await db.BiologicalParents.AnyAsync(x => x.LineageId == lineageId && (x.ParentId == personId || x.ChildId == personId), ct) ||
+            await db.Successions.AnyAsync(x => x.LineageId == lineageId && (x.ChildId == personId || x.HeirFatherId == personId || x.HeirMotherId == personId), ct) ||
             await db.SpouseUnions.AnyAsync(x => x.LineageId == lineageId && (x.FatherId == personId || x.SpouseId == personId), ct) ||
             await db.SpouseOrderGroups.AnyAsync(x => x.LineageId == lineageId && x.FatherId == personId, ct);
         if (!referenced) await db.People.Where(x => x.LineageId == lineageId && x.Id == personId).ExecuteDeleteAsync(ct);
     }
-    private sealed record Snapshot(List<Placement> Places, List<Person> People, List<BiologicalParent> Parents, List<SpouseUnion> Unions, List<SpouseOrderEntry> Orders, List<ChildOrderVersion> Revisions, HashSet<Guid> BranchPlaceIds, HashSet<Guid> BranchPersonIds, Guid? ParentPlacementId, string Evidence);
+    private sealed record Snapshot(List<Placement> Places, List<Person> People, List<BiologicalParent> Parents, List<SpouseUnion> Unions, List<SpouseOrderEntry> Orders, List<ChildOrderVersion> Revisions, HashSet<Guid> BranchPlaceIds, HashSet<Guid> BranchPersonIds, Guid? ParentPlacementId, string Evidence, Succession? Heir);
 
-    private static async Task<Snapshot> LoadSnapshot(V1Context db, Guid g, Guid l, Guid person, Guid placement, CancellationToken ct)
+    private static async Task<Snapshot> LoadSnapshot(V1Context db, Guid g, Guid l, Guid person, Guid placement, CancellationToken ct, bool allowHeir = false)
     {
         if (!await db.Lineages.AnyAsync(x => x.Id == l && x.GenealogyId == g, ct)) throw new InvalidOperationException("谱系已失效。");
         var places = await db.Placements.AsNoTracking().Where(x => x.LineageId == l).ToListAsync(ct);
@@ -152,56 +153,73 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
         var orders = await db.SpouseOrderEntries.AsNoTracking().Where(x => x.LineageId == l).ToListAsync(ct);
         var spouseGroups = await db.SpouseOrderGroups.AsNoTracking().Where(x => x.LineageId == l).ToListAsync(ct);
         var revisions = await db.ChildOrderVersions.AsNoTracking().Where(x => x.LineageId == l).ToListAsync(ct);
+        var successions = await db.Successions.AsNoTracking().Where(x => x.LineageId == l).ToListAsync(ct);
         var lineageText = l.ToString();
         var profileReceipts = await db.PersonProfileReceipts.AsNoTracking().Where(x => x.LineageId == l).Select(x => x.OperationId).ToListAsync(ct);
         var motherReceipts = await db.MotherReceipts.AsNoTracking().Where(x => x.LineageId == l).Select(x => x.OperationId).ToListAsync(ct);
         var generationReceipts = await db.GenerationReceipts.AsNoTracking().Where(x => x.Payload.Contains(lineageText)).Select(x => x.OperationId).ToListAsync(ct);
         var rootReceipts = await db.RootDetailsReceipts.AsNoTracking().Where(x => x.Payload.Contains(lineageText)).Select(x => x.OperationId).ToListAsync(ct);
         var root = places.SingleOrDefault(x => x.Id == placement && x.PersonId == person) ?? throw new InvalidOperationException("当前人物位置已失效。");
+        var heir = allowHeir ? successions.SingleOrDefault(x => x.HeirPlacementId == placement && x.ChildId == person) : null;
+        if (heir is not null)
+        {
+            var birth = places.SingleOrDefault(x => x.Id == heir.BirthPlacementId && x.PersonId == person && x.ParentPlacementId != null) ?? throw new InvalidOperationException("出生位置失效，请先核实。");
+            var birthParent = places.Single(x => x.Id == birth.ParentPlacementId);
+            if (!parents.Any(x => x.ChildId == person && x.ParentId == birthParent.PersonId && x.Role == ParentRole.Father) || root.ParentPlacementId is Guid parent && parent != heir.HeirFatherPlacementId || places.Any(x => x.ParentPlacementId == birth.Id)) throw new InvalidOperationException("嗣子或出生位置不一致，请先核实。");
+        }
         var ids = new HashSet<Guid> { root.Id }; var queue = new Queue<Guid>(); queue.Enqueue(root.Id);
         while (queue.TryDequeue(out var parent)) foreach (var child in places.Where(x => x.ParentPlacementId == parent)) { if (!ids.Add(child.Id)) throw new InvalidOperationException("位置结构异常。"); queue.Enqueue(child.Id); }
         var personIds = places.Where(x => ids.Contains(x.Id)).Select(x => x.PersonId).ToHashSet();
-        if (places.Count(x => ids.Contains(x.Id)) != personIds.Count || places.Any(x => personIds.Contains(x.PersonId) && !ids.Contains(x.Id))) throw new InvalidOperationException("多位置删除尚未纳入本批，请先核实。");
+        if (places.Count(x => ids.Contains(x.Id)) != personIds.Count || places.Any(x => personIds.Contains(x.PersonId) && !ids.Contains(x.Id) && (heir is null || x.Id != heir.BirthPlacementId))) throw new InvalidOperationException("多位置删除尚未纳入本批，请先核实。");
+        if (successions.Any(x => x.Id != heir?.Id && (personIds.Contains(x.ChildId) || personIds.Contains(x.HeirFatherId) || x.HeirMotherId is Guid mother && personIds.Contains(mother) || ids.Contains(x.BirthPlacementId) || ids.Contains(x.HeirPlacementId) || ids.Contains(x.HeirFatherPlacementId)))) throw new InvalidOperationException("分支涉及其他嗣继关系，请先核实。");
+        var removedSpouses = unions.Where(x => personIds.Contains(x.FatherId) && (heir is null || x.FatherId != person)).Select(x => x.SpouseId).ToHashSet();
+        if (successions.Any(x => x.Id != heir?.Id && (removedSpouses.Contains(x.ChildId) || removedSpouses.Contains(x.HeirFatherId) || x.HeirMotherId is Guid mother && removedSpouses.Contains(mother)))) throw new InvalidOperationException("配偶涉及其他嗣继关系，请先核实。");
         if (people.Count(x => personIds.Contains(x.Id)) != personIds.Count) throw new InvalidOperationException("分支人物资料缺失。");
         foreach (var id in personIds) await SpouseOrderQueries.Read(db, l, id, ct);
         foreach (var parentId in places.Where(x => ids.Contains(x.Id) && x.ParentPlacementId is not null).Select(x => x.ParentPlacementId!.Value).Distinct())
             await IsolatedChildOrderStore.Load(db, g, l, parentId, ct);
+        var relationReceipts = heir is null ? Array.Empty<Guid>() : await db.ChildOrderReceipts.AsNoTracking().Where(x => x.Payload.Contains(lineageText)).Select(x => x.OperationId).ToArrayAsync(ct);
         var evidence = JsonSerializer.Serialize(new {
             People = people.OrderBy(x => x.Id).Select(x => new { x.Id, x.Name, x.Sex, x.MotherExplicitlyCleared, x.ExplicitGeneration, x.Title, x.Notes }).ToArray(),
             Places = places.OrderBy(x => x.Id).Select(x => new { x.Id, x.PersonId, x.ParentPlacementId, x.Position }).ToArray(),
             Parents = parents.OrderBy(x => x.Id).Select(x => new { x.Id, x.ChildId, x.ParentId, x.Role }).ToArray(),
+            Successions = successions.OrderBy(x => x.Id).Select(x => new { x.Id, x.ChildId, x.BirthPlacementId, x.HeirPlacementId, x.HeirFatherId, x.HeirFatherPlacementId, x.HeirMotherId, x.MotherExplicitlyCleared }).ToArray(),
             Unions = unions.OrderBy(x => x.Id).Select(x => new { x.Id, x.FatherId, x.SpouseId }).ToArray(),
             Orders = orders.OrderBy(x => x.FatherId).ThenBy(x => x.UnionId).Select(x => new { x.FatherId, x.UnionId, x.Position }).ToArray(),
             SpouseGroups = spouseGroups.OrderBy(x => x.FatherId).Select(x => new { x.FatherId, x.Revision }).ToArray(),
             Revisions = revisions.OrderBy(x => x.ParentPlacementId).Select(x => new { x.ParentPlacementId, x.Revision }).ToArray(),
             ProfileReceipts = profileReceipts.Order().ToArray(), MotherReceipts = motherReceipts.Order().ToArray(),
-            GenerationReceipts = generationReceipts.Order().ToArray(), RootReceipts = rootReceipts.Order().ToArray()
+            GenerationReceipts = generationReceipts.Order().ToArray(), RootReceipts = rootReceipts.Order().ToArray(), RelationReceipts = relationReceipts.Order().ToArray()
         });
-        return new(places, people, parents, unions, orders, revisions, ids, personIds, root.ParentPlacementId, evidence);
+        return new(places, people, parents, unions, orders, revisions, ids, personIds, root.ParentPlacementId, evidence, heir);
     }
 
     public async Task<BranchDeletionPreview> PreviewDeleteAsync(Guid g, Guid l, Guid person, Guid placement, CancellationToken ct)
     {
         await using var db = database.OpenContext(); await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var s = await LoadSnapshot(db, g, l, person, placement, ct);
-        var names = s.People.Where(x => s.BranchPersonIds.Contains(x.Id)).OrderBy(x => x.Name).Select(x => x.Name).ToArray();
-        var spouseIds = s.Unions.Where(x => s.BranchPersonIds.Contains(x.FatherId)).Select(x => x.SpouseId).ToHashSet();
+        var s = await LoadSnapshot(db, g, l, person, placement, ct, allowHeir: true);
+        var removedPeople = s.BranchPersonIds.Where(x => s.Heir is null || x != person).ToHashSet();
+        var names = s.People.Where(x => removedPeople.Contains(x.Id)).OrderBy(x => x.Name).Select(x => x.Name).ToArray();
+        var spouseIds = s.Unions.Where(x => removedPeople.Contains(x.FatherId)).Select(x => x.SpouseId).ToHashSet();
         if (s.Places.Any(x => spouseIds.Contains(x.PersonId))) throw new InvalidOperationException("配偶存在独立位置，请先核实。");
         var spouses = s.People.Where(x => spouseIds.Contains(x.Id)).OrderBy(x => x.Name).Select(x => x.Name).ToArray();
-        var candidates = s.BranchPersonIds.Concat(spouseIds).ToHashSet();
-        var retainedGroups = await db.SpouseOrderGroups.AsNoTracking().Where(x => x.LineageId == l && !s.BranchPersonIds.Contains(x.FatherId)).Select(x => x.FatherId).ToListAsync(ct);
+        var candidates = removedPeople.Concat(spouseIds).ToHashSet();
+        var excludedSuccession = s.Heir?.Id;
+        var retainedSuccessions = await db.Successions.AsNoTracking().Where(x => x.LineageId == l && (excludedSuccession == null || x.Id != excludedSuccession)).Select(x => new { x.ChildId, x.HeirFatherId, x.HeirMotherId }).ToListAsync(ct);
+        var retainedGroups = await db.SpouseOrderGroups.AsNoTracking().Where(x => x.LineageId == l && !removedPeople.Contains(x.FatherId)).Select(x => x.FatherId).ToListAsync(ct);
         var retained = s.People.Where(x => candidates.Contains(x.Id) && (
-            s.Parents.Any(p => !s.BranchPersonIds.Contains(p.ChildId) && (p.ParentId == x.Id || p.ChildId == x.Id)) ||
-            s.Unions.Any(u => !s.BranchPersonIds.Contains(u.FatherId) && (u.FatherId == x.Id || u.SpouseId == x.Id)) ||
-            s.Places.Any(p => !s.BranchPlaceIds.Contains(p.Id) && p.PersonId == x.Id) || retainedGroups.Contains(x.Id)))
+            s.Parents.Any(p => !removedPeople.Contains(p.ChildId) && (p.ParentId == x.Id || p.ChildId == x.Id)) ||
+            s.Unions.Any(u => !removedPeople.Contains(u.FatherId) && (u.FatherId == x.Id || u.SpouseId == x.Id)) ||
+            s.Places.Any(p => !s.BranchPlaceIds.Contains(p.Id) && p.PersonId == x.Id) || retainedGroups.Contains(x.Id) || retainedSuccessions.Any(r => r.ChildId == x.Id || r.HeirFatherId == x.Id || r.HeirMotherId == x.Id)))
             .OrderBy(x => x.Name).Select(x => x.Name).ToArray();
-        var linkedParents = s.Parents.Where(p => s.BranchPersonIds.Contains(p.ChildId) && !candidates.Contains(p.ParentId)).Select(p => p.ParentId).ToHashSet();
+        var linkedParents = s.Parents.Where(p => removedPeople.Contains(p.ChildId) && !candidates.Contains(p.ParentId)).Select(p => p.ParentId).ToHashSet();
         var autoCleaned = s.People.Where(x => linkedParents.Contains(x.Id) &&
             !s.Places.Any(p => !s.BranchPlaceIds.Contains(p.Id) && p.PersonId == x.Id) &&
-            !s.Parents.Any(p => !s.BranchPersonIds.Contains(p.ChildId) && (p.ParentId == x.Id || p.ChildId == x.Id)) &&
-            !s.Unions.Any(u => !s.BranchPersonIds.Contains(u.FatherId) && (u.FatherId == x.Id || u.SpouseId == x.Id)) &&
-            !retainedGroups.Contains(x.Id)).OrderBy(x => x.Name).Select(x => x.Name).ToArray();
-        await tx.CommitAsync(ct); return new(person, placement, names, spouses, retained, autoCleaned, s.Evidence);
+            !s.Parents.Any(p => !removedPeople.Contains(p.ChildId) && (p.ParentId == x.Id || p.ChildId == x.Id)) &&
+            !s.Unions.Any(u => !removedPeople.Contains(u.FatherId) && (u.FatherId == x.Id || u.SpouseId == x.Id)) &&
+            !retainedGroups.Contains(x.Id) && !retainedSuccessions.Any(r => r.ChildId == x.Id || r.HeirFatherId == x.Id || r.HeirMotherId == x.Id)).OrderBy(x => x.Name).Select(x => x.Name).ToArray();
+        var notice = s.Heir is null ? null : $"保留 {s.People.Single(x => x.Id == person).Name} 的出生位置、生父母、配偶及婚配；移除该嗣子位置及对应嗣父母关系。";
+        await tx.CommitAsync(ct); return new(person, placement, names, spouses, retained, autoCleaned, s.Evidence, notice);
     }
 
     public async Task<bool> HasDeleteReceiptAsync(Guid operationId, CancellationToken ct)
@@ -213,13 +231,13 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
         var payload = "delete:" + JsonSerializer.Serialize(command);
         var receipt = await db.ChildOrderReceipts.SingleOrDefaultAsync(x => x.OperationId == command.OperationId, ct);
         if (receipt is not null) { if (receipt.Payload != payload) throw new InvalidOperationException("操作身份已用于不同输入。"); return; }
-        var s = await LoadSnapshot(db, command.GenealogyId, command.LineageId, command.PersonId, command.PlacementId, ct);
+        var s = await LoadSnapshot(db, command.GenealogyId, command.LineageId, command.PersonId, command.PlacementId, ct, allowHeir: true);
         if (s.Evidence != command.ExpectedEvidence) throw new InvalidOperationException("删除范围已变化，请重新查看并确认。");
-        var placeIds = s.BranchPlaceIds.ToArray(); var personIds = s.BranchPersonIds.ToArray();
-        var spouseIds = s.Unions.Where(x => s.BranchPersonIds.Contains(x.FatherId)).Select(x => x.SpouseId).Distinct().ToArray();
-        var linkedParentIds = s.Parents.Where(x => s.BranchPersonIds.Contains(x.ChildId)).Select(x => x.ParentId).Distinct().ToArray();
+        var placeIds = s.BranchPlaceIds.ToArray(); var personIds = s.BranchPersonIds.Where(x => s.Heir is null || x != command.PersonId).ToArray();
+        var spouseIds = s.Unions.Where(x => personIds.Contains(x.FatherId)).Select(x => x.SpouseId).Distinct().ToArray();
+        var linkedParentIds = s.Parents.Where(x => personIds.Contains(x.ChildId)).Select(x => x.ParentId).Distinct().ToArray();
         if (s.Places.Any(x => spouseIds.Contains(x.PersonId))) throw new InvalidOperationException("配偶存在独立位置，请先核实。");
-        var unionIds = s.Unions.Where(x => s.BranchPersonIds.Contains(x.FatherId)).Select(x => x.Id).ToArray();
+        var unionIds = s.Unions.Where(x => personIds.Contains(x.FatherId)).Select(x => x.Id).ToArray();
         if (s.ParentPlacementId is Guid parentId)
         {
             var group = await IsolatedChildOrderStore.Load(db, command.GenealogyId, command.LineageId, parentId, ct);
@@ -227,6 +245,7 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
             for (var i = 0; i < remaining.Length; i++) remaining[i].Place.SetPosition(i + 1);
             await ChildOrderVersions.Touch(db, command.LineageId, parentId, ct);
         }
+        if (s.Heir is not null) await db.Successions.Where(x => x.LineageId == command.LineageId && x.Id == s.Heir.Id).ExecuteDeleteAsync(ct);
         await db.SpouseOrderEntries.Where(x => x.LineageId == command.LineageId && unionIds.Contains(x.UnionId)).ExecuteDeleteAsync(ct);
         await db.SpouseOrderGroups.Where(x => x.LineageId == command.LineageId && personIds.Contains(x.FatherId)).ExecuteDeleteAsync(ct);
         await db.SpouseUnions.Where(x => x.LineageId == command.LineageId && unionIds.Contains(x.Id)).ExecuteDeleteAsync(ct);

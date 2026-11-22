@@ -1,7 +1,7 @@
 namespace PuJiang.V1.Application;
 
 public sealed record DetachBranch(Guid OperationId, Guid GenealogyId, Guid LineageId, Guid PersonId, Guid PlacementId, Guid ParentPlacementId, long ExpectedRevision, string ExpectedEvidence);
-public sealed record BranchDeletionPreview(Guid PersonId, Guid PlacementId, IReadOnlyList<string> People, IReadOnlyList<string> Spouses, IReadOnlyList<string> RetainedPeople, IReadOnlyList<string> AutoCleanedPeople, string Evidence);
+public sealed record BranchDeletionPreview(Guid PersonId, Guid PlacementId, IReadOnlyList<string> People, IReadOnlyList<string> Spouses, IReadOnlyList<string> RetainedPeople, IReadOnlyList<string> AutoCleanedPeople, string Evidence, string? HeirNotice = null);
 public sealed record DeleteBranch(Guid OperationId, Guid GenealogyId, Guid LineageId, Guid PersonId, Guid PlacementId, string ExpectedEvidence);
 public sealed record SpouseDeletionPreview(Guid SpouseId, Guid UnionId, string SpouseName, IReadOnlyList<string> AffectedChildren, string Evidence);
 public sealed record DeleteSpouse(Guid OperationId, Guid GenealogyId, Guid LineageId, Guid FatherId, Guid FatherPlacementId, Guid SpouseId, Guid UnionId, string ExpectedEvidence);

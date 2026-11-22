@@ -16,6 +16,13 @@ public sealed class ControlledSampleCollection;
 public sealed class ControlledFictionalSamplesTests
 {
     [Fact]
+    public async Task Deleted_heir_branch_stays_deleted_after_controlled_file_reopen()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"PuJiang-heir-delete-reopen-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);var previous=Environment.GetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT");Environment.SetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT",root);
+        try{var sample=await ControlledFictionalSamples.CreateAsync();var g=sample.GenealogyId;var l=sample.LineageId;var roots=new FirstRootApplication(new IsolatedFirstRootStore(sample.Database));var children=new ChildApplication(new IsolatedChildStore(sample.Database));var father=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"虚构生父",1));var child=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,father.PersonId,father.PlacementId,RootNameMode.Named,"虚构嗣子",0,2,1));var target=Guid.NewGuid();var targetPlace=Guid.NewGuid();await using(var c=sample.Database.OpenContext()){var p=new Person(target,l,"虚构嗣父",PersonSex.Male);p.SetGeneration(1);c.People.Add(p);c.Placements.Add(new Placement(targetPlace,l,target));await c.SaveChangesAsync();}var succession=new SuccessionApplication(new IsolatedSuccessionStore(sample.Database));var preview=await succession.PreviewAsync(g,l,child.PersonId,child.PlacementId,targetPlace);var heir=await succession.CreateAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,targetPlace,preview.Evidence));var branches=new BranchApplication(new IsolatedBranchStore(sample.Database));var deletion=await branches.PreviewDeleteAsync(g,l,child.PersonId,heir.HeirPlacementId);await branches.DeleteAsync(new(Guid.NewGuid(),g,l,child.PersonId,heir.HeirPlacementId,deletion.Evidence));var path=sample.Database.DatabasePath;sample.Database.Dispose();var reopened=await ControlledFictionalSamples.OpenLatestOrCreateAsync();try{Assert.Equal(path,reopened.Database.DatabasePath);await using var c=reopened.Database.OpenContext();Assert.True(await c.Placements.AnyAsync(x=>x.Id==child.PlacementId));Assert.False(await c.Placements.AnyAsync(x=>x.Id==heir.HeirPlacementId));Assert.Empty(await c.Successions.ToListAsync());Assert.True(await c.BiologicalParents.AnyAsync(x=>x.ChildId==child.PersonId && x.ParentId==father.PersonId));}finally{reopened.Database.Dispose();}}
+        finally{Environment.SetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT",previous);}
+    }
+    [Fact]
     public async Task Succession_survives_controlled_file_close_and_reopen()
     {
         var root=Path.Combine(Path.GetTempPath(),"PuJiang-succession-reopen-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);

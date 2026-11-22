@@ -569,7 +569,7 @@ public sealed class V1FirstRootWindow : Window
                         detach.Click += async (_, _) => { if (_saving || HasPending || _profileDirty || _input is not null) return; _pendingDetach = new(Guid.NewGuid(), _genealogy, _lineage, detachable.PersonId, detachable.PlacementId, detachable.ParentPlacementId, detachGroup.Revision, detachGroup.Evidence); await SubmitBranchAsync(); };
                         menu.Items.Add(detach);
                     }
-                    var delete = new MenuItem { Header = "删除此分支", IsEnabled = !special && !detachedHeir };
+                    var delete = new MenuItem { Header = "删除此分支", IsEnabled = !reference };
                     delete.Click += async (_, _) => await BeginDeleteBranchAsync(node.Person, node.Placement); menu.Items.Add(delete);
                 }
                 if(node.Original is ChildNode childNode && _childOrders is not null && _orderSnapshots.TryGetValue(childNode.ParentPlacementId,out var group))
@@ -716,7 +716,7 @@ public sealed class V1FirstRootWindow : Window
         {
             var preview = await _branches.PreviewDeleteAsync(_genealogy, _lineage, person, placement);
             if (_personId != person || _placementId != placement) { _status.Text = "选择已变化，请重新操作。"; return; }
-            var text = "将移除所选分支及其配偶。\n人物：" + string.Join("、", preview.People) + "\n配偶：" + (preview.Spouses.Count == 0 ? "无" : string.Join("、", preview.Spouses)) + "\n因保留关系而留存档案：" + (preview.RetainedPeople.Count == 0 ? "无" : string.Join("、", preview.RetainedPeople)) + "\n失去最后引用后自动清理的关联档案：" + (preview.AutoCleanedPeople.Count == 0 ? "无" : string.Join("、", preview.AutoCleanedPeople)) + "\n\n已拆出的分支保留。确定删除？";
+            var text = (preview.HeirNotice is null ? "将移除所选分支及其配偶。" : "将移除所选承接分支。\n" + preview.HeirNotice) + "\n分支内移除位置的人物：" + (preview.People.Count == 0 ? "无" : string.Join("、", preview.People)) + "\n相关配偶：" + (preview.Spouses.Count == 0 ? "无" : string.Join("、", preview.Spouses)) + "\n因保留关系而留存档案：" + (preview.RetainedPeople.Count == 0 ? "无" : string.Join("、", preview.RetainedPeople)) + "\n失去最后引用后自动清理的关联档案：" + (preview.AutoCleanedPeople.Count == 0 ? "无" : string.Join("、", preview.AutoCleanedPeople)) + "\n\n已拆出的分支保留。确定删除？";
             if (MessageBox.Show(this, text, "确认删除分支", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) { _status.Text = "已取消删除。"; return; }
             _pendingDelete = new(Guid.NewGuid(), _genealogy, _lineage, person, placement, preview.Evidence); await SubmitBranchAsync();
         }
