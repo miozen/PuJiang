@@ -11,6 +11,7 @@ internal sealed class ChildReceipt
     public Guid LineageId { get; set; }
     public Guid ParentPersonId { get; set; }
     public Guid ParentPlacementId { get; set; }
+    public Guid? SelectedTiaoPlacementId { get; set; }
     public RootNameMode NameMode { get; set; }
     public string Name { get; set; } = "";
     public long ExpectedSpouseRevision { get; set; }
@@ -90,7 +91,7 @@ public sealed class IsolatedChildStore(IsolatedTestDatabase database) : IChildSt
         if (receipt is not null)
         {
             if (receipt.GenealogyId != command.GenealogyId || receipt.LineageId != command.LineageId || receipt.ParentPersonId != command.ParentPersonId ||
-                receipt.ParentPlacementId != command.ParentPlacementId || receipt.NameMode != command.NameMode || receipt.Name != command.Name || receipt.ExpectedSpouseRevision != command.ExpectedSpouseRevision || receipt.Generation != command.Generation || receipt.ExpectedParentGeneration != command.ExpectedParentGeneration)
+                receipt.ParentPlacementId != command.ParentPlacementId || receipt.SelectedTiaoPlacementId != command.SelectedTiaoPlacementId || receipt.NameMode != command.NameMode || receipt.Name != command.Name || receipt.ExpectedSpouseRevision != command.ExpectedSpouseRevision || receipt.Generation != command.Generation || receipt.ExpectedParentGeneration != command.ExpectedParentGeneration)
                 throw new InvalidOperationException("操作身份已用于不同的输入。");
             return new(receipt.PersonId, receipt.PlacementId, true);
         }
@@ -101,9 +102,11 @@ public sealed class IsolatedChildStore(IsolatedTestDatabase database) : IChildSt
         var placement = await db.Placements.SingleOrDefaultAsync(x => x.Id == command.ParentPlacementId && x.LineageId == command.LineageId, cancellationToken)
             ?? throw new InvalidOperationException("当前父位置不存在或不属于当前谱系。");
         OrdinaryChildRules.ValidateFather(parent, placement, command.LineageId);
+        if (command.SelectedTiaoPlacementId is Guid selected && !await db.TiaoSuccessions.AnyAsync(x => x.LineageId == command.LineageId && x.ChildId == parent.Id && x.TiaoPlacementId == selected && x.SourcePlacementId == placement.Id, cancellationToken))
+            throw new InvalidOperationException("所选祧位或原承接位置已变化，请重新发起录入。");
         if (parent.ExplicitGeneration != command.ExpectedParentGeneration) throw new InvalidOperationException("父亲世代已变化，请重新发起录入。");
         var parentPositionCount = await db.Placements.CountAsync(x => x.LineageId == command.LineageId && x.PersonId == parent.Id, cancellationToken);
-        if (parentPositionCount != 1 && (parentPositionCount != 2 || !await db.Successions.AnyAsync(x => x.LineageId == command.LineageId && x.ChildId == parent.Id && x.HeirPlacementId == placement.Id, cancellationToken)))
+        if (parentPositionCount != 1 && (parentPositionCount != 2 || !await db.Successions.AnyAsync(x => x.LineageId == command.LineageId && x.ChildId == parent.Id && x.HeirPlacementId == placement.Id, cancellationToken) && !await db.TiaoSuccessions.AnyAsync(x => x.LineageId == command.LineageId && x.ChildId == parent.Id && x.SourcePlacementId == placement.Id, cancellationToken)))
             throw new InvalidOperationException("多位置后代承接尚未接入，请先核实当前父位置。");
         var (group, spouses) = await SpouseOrderQueries.Read(db, command.LineageId, parent.Id, cancellationToken);
         if ((group?.Revision ?? 0) != command.ExpectedSpouseRevision) throw new InvalidOperationException("配偶顺序已变化，请重新发起子女录入。");
@@ -131,7 +134,7 @@ public sealed class IsolatedChildStore(IsolatedTestDatabase database) : IChildSt
         db.BiologicalParents.Add(new BiologicalParent(Guid.NewGuid(), command.LineageId, child.Id, parent.Id, ParentRole.Father));
         if (mother is not null) db.BiologicalParents.Add(new BiologicalParent(Guid.NewGuid(), command.LineageId, child.Id, mother.Id, ParentRole.Mother));
         db.ChildReceipts.Add(new ChildReceipt { OperationId=command.OperationId, GenealogyId=command.GenealogyId, LineageId=command.LineageId,
-            ParentPersonId=command.ParentPersonId, ParentPlacementId=command.ParentPlacementId, NameMode=command.NameMode, Name=command.Name,
+            ParentPersonId=command.ParentPersonId, ParentPlacementId=command.ParentPlacementId, SelectedTiaoPlacementId=command.SelectedTiaoPlacementId, NameMode=command.NameMode, Name=command.Name,
             PersonId=child.Id, PlacementId=childPlacement.Id, ExpectedSpouseRevision=command.ExpectedSpouseRevision, Generation=command.Generation, ExpectedParentGeneration=command.ExpectedParentGeneration });
         await ChildOrderVersions.Touch(db, command.LineageId, placement.Id, cancellationToken);
         await db.SaveChangesAsync(cancellationToken); await tx.CommitAsync(cancellationToken);
@@ -149,18 +152,20 @@ public sealed class IsolatedChildStore(IsolatedTestDatabase database) : IChildSt
         var allPlacements = await db.Placements.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(cancellationToken);
         var relations = await db.BiologicalParents.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(cancellationToken);
         var successions = await db.Successions.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(cancellationToken);
+        var tiaos = await db.TiaoSuccessions.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(cancellationToken);
         var nodes = new List<ChildNode>();
         foreach (var p in placements)
         {
             var parent = allPlacements.SingleOrDefault(x => x.Id == p.ParentPlacementId) ?? throw new InvalidOperationException("父位置不存在，无法读取子女。");
             var succession = successions.SingleOrDefault(x => x.HeirPlacementId == p.PlacementId || x.BirthPlacementId == p.PlacementId);
             var heir = succession?.HeirPlacementId == p.PlacementId;
+            var tiao = tiaos.SingleOrDefault(x => x.TiaoPlacementId == p.PlacementId);
             var father = relations.SingleOrDefault(x => x.ChildId == p.Id && x.ParentId == parent.PersonId && x.Role == ParentRole.Father);
-            if (heir ? succession!.ChildId != p.Id || succession.HeirFatherId != parent.PersonId || succession.HeirFatherPlacementId != parent.Id : father is null)
+            if (heir ? succession!.ChildId != p.Id || succession.HeirFatherId != parent.PersonId || succession.HeirFatherPlacementId != parent.Id : tiao is not null ? tiao.ChildId != p.Id || tiao.FatherId != parent.PersonId || tiao.FatherPlacementId != parent.Id : father is null)
                 throw new InvalidOperationException("父子关系与位置不一致，无法读取子女。");
             var mother = relations.SingleOrDefault(x => x.ChildId == p.Id && x.Role == ParentRole.Mother);
             if (p.MotherExplicitlyCleared && mother is not null) throw new InvalidOperationException("生母清空状态与关系不一致，请先核实。");
-            nodes.Add(new(p.Id, p.PlacementId, p.ParentPlacementId, p.Name, p.Position, heir ? succession!.Id : father!.Id, mother?.ParentId, p.MotherExplicitlyCleared, p.Sex, p.ExplicitGeneration, heir ? ChildPositionKind.Succession : succession is null ? ChildPositionKind.Ordinary : ChildPositionKind.BirthReference, succession?.Id));
+            nodes.Add(new(p.Id, p.PlacementId, p.ParentPlacementId, p.Name, p.Position, heir ? succession!.Id : tiao?.Id ?? father!.Id, mother?.ParentId, p.MotherExplicitlyCleared, p.Sex, p.ExplicitGeneration, heir ? ChildPositionKind.Succession : tiao is not null ? ChildPositionKind.Tiao : succession is null ? ChildPositionKind.Ordinary : ChildPositionKind.BirthReference, succession?.Id, tiao?.SourcePlacementId));
         }
         await tx.CommitAsync(cancellationToken); return nodes.AsReadOnly();
     }

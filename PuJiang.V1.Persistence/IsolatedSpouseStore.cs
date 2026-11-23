@@ -113,7 +113,7 @@ public sealed class IsolatedSpouseStore(IsolatedTestDatabase database) : ISpouse
         var location = await db.Placements.SingleOrDefaultAsync(x => x.Id == place && x.LineageId == l, ct) ?? throw new InvalidOperationException("父位置不存在。");
         OrdinaryChildRules.ValidateFather(father, location, l);
         var count = await db.Placements.CountAsync(x => x.LineageId == l && x.PersonId == p, ct);
-        if (count != 1 && (count != 2 || !await db.Successions.AnyAsync(x => x.LineageId == l && x.ChildId == p && (x.BirthPlacementId == place || x.HeirPlacementId == place), ct))) throw new InvalidOperationException("其他多位置尚未接入，请先核实。");
+        if (count != 1 && (count != 2 || !await db.Successions.AnyAsync(x => x.LineageId == l && x.ChildId == p && (x.BirthPlacementId == place || x.HeirPlacementId == place), ct) && !await db.TiaoSuccessions.AnyAsync(x => x.LineageId == l && x.ChildId == p && (x.SourcePlacementId == place || x.TiaoPlacementId == place), ct))) throw new InvalidOperationException("其他多位置尚未接入，请先核实。");
         return (father, location);
     }
     public async Task<SpouseCreated> AddAsync(AddSpouse command, CancellationToken cancellationToken)
@@ -141,6 +141,7 @@ public sealed class IsolatedSpouseStore(IsolatedTestDatabase database) : ISpouse
                                   select child).ToListAsync(cancellationToken);
             foreach (var child in children)
             {
+                if (await db.TiaoSuccessions.AnyAsync(x => x.LineageId == command.LineageId && x.ChildId == child.Id && x.FatherId == father.Id && x.FatherPlacementId == location.Id, cancellationToken)) continue;
                 var heir = await db.Successions.SingleOrDefaultAsync(x => x.LineageId == command.LineageId && x.ChildId == child.Id && x.HeirFatherId == father.Id && x.HeirFatherPlacementId == location.Id, cancellationToken);
                 if (heir is not null)
                 {
@@ -155,6 +156,8 @@ public sealed class IsolatedSpouseStore(IsolatedTestDatabase database) : ISpouse
                     db.BiologicalParents.Add(new BiologicalParent(Guid.NewGuid(), command.LineageId, child.Id, spouse.Id, ParentRole.Mother));
             }
         }
+        var tiaoRelations = await db.TiaoSuccessions.Where(x => x.LineageId == command.LineageId && x.FatherId == father.Id).Select(x => x.Id).ToListAsync(cancellationToken);
+        foreach (var relationId in tiaoRelations) db.TiaoMothers.Add(new TiaoMother(command.LineageId, relationId, spouse.Id));
         db.SpouseReceipts.Add(new SpouseReceipt { OperationId=command.OperationId, GenealogyId=command.GenealogyId, LineageId=command.LineageId,
             FatherPersonId=command.FatherPersonId, FatherPlacementId=command.FatherPlacementId, NameMode=command.NameMode, Name=command.Name, PersonId=spouse.Id, UnionId=union.Id });
         await db.SaveChangesAsync(cancellationToken); await tx.CommitAsync(cancellationToken); return new(spouse.Id, union.Id, false);

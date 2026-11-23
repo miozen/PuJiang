@@ -16,6 +16,21 @@ public sealed class ControlledSampleCollection;
 public sealed class ControlledFictionalSamplesTests
 {
     [Fact]
+    public async Task Detached_tiao_branch_remains_attachable_after_file_reopen()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"PuJiang-tiao-reopen-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);var previous=Environment.GetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT");Environment.SetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT",root);
+        try
+        {
+            var sample=await ControlledFictionalSamples.CreateAsync();var g=sample.GenealogyId;var l=sample.LineageId;var roots=new FirstRootApplication(new IsolatedFirstRootStore(sample.Database));var children=new ChildApplication(new IsolatedChildStore(sample.Database));
+            var father=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"冯生父",1));var child=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,father.PersonId,father.PlacementId,RootNameMode.Named,"冯祧子",0,2,1));var target=Guid.NewGuid();var tp=Guid.NewGuid();var next=Guid.NewGuid();var np=Guid.NewGuid();
+            await using(var c=sample.Database.OpenContext()){var a=new Person(target,l,"冯祧父",PersonSex.Male);a.SetGeneration(1);var b=new Person(next,l,"冯新父",PersonSex.Male);b.SetGeneration(1);c.People.AddRange(a,b);c.Placements.AddRange(new Placement(tp,l,target),new Placement(np,l,next));await c.SaveChangesAsync();}
+            var tiao=new TiaoApplication(new IsolatedTiaoStore(sample.Database));var preview=await tiao.PreviewAsync(g,l,child.PersonId,child.PlacementId,tp);var created=await tiao.CreateAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,tp,Array.Empty<Guid>(),preview.Evidence));
+            var rank=await new ChildOrderApplication(new IsolatedChildOrderStore(sample.Database)).ReadAsync(g,l,father.PlacementId);await new BranchApplication(new IsolatedBranchStore(sample.Database)).DetachAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,father.PlacementId,rank.Revision,rank.Evidence));
+            var path=sample.Database.DatabasePath;sample.Database.Dispose();var reopened=await ControlledFictionalSamples.OpenLatestOrCreateAsync();try{Assert.Equal(path,reopened.Database.DatabasePath);var branches=new BranchApplication(new IsolatedBranchStore(reopened.Database));var attach=await branches.PreviewAttachAsync(g,l,child.PersonId,child.PlacementId,np);await branches.AttachAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,np,attach.Evidence));var reread=await new TiaoApplication(new IsolatedTiaoStore(reopened.Database)).ReadAsync(g,l,created.PlacementId);Assert.NotNull(reread);Assert.Equal(child.PersonId,reread.ChildId);Assert.Equal(child.PlacementId,reread.SourcePlacementId);}finally{reopened.Database.Dispose();}
+        }
+        finally{Environment.SetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT",previous);}
+    }
+    [Fact]
     public async Task Deleted_heir_branch_stays_deleted_after_controlled_file_reopen()
     {
         var root=Path.Combine(Path.GetTempPath(),"PuJiang-heir-delete-reopen-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);var previous=Environment.GetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT");Environment.SetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT",root);

@@ -103,6 +103,25 @@ public sealed class Succession(Guid id, Guid lineageId, Guid childId, Guid birth
     }
 }
 
+// A tiao placement is a reference; descendants remain at the original placement.
+public sealed class TiaoSuccession(Guid id, Guid lineageId, Guid childId, Guid sourcePlacementId, Guid tiaoPlacementId, Guid fatherId, Guid fatherPlacementId)
+{
+    public Guid Id { get; private set; } = Identity.Require(id);
+    public Guid LineageId { get; private set; } = Identity.Require(lineageId);
+    public Guid ChildId { get; private set; } = Identity.Require(childId);
+    public Guid SourcePlacementId { get; private set; } = Identity.Require(sourcePlacementId);
+    public Guid TiaoPlacementId { get; private set; } = tiaoPlacementId != sourcePlacementId ? Identity.Require(tiaoPlacementId) : throw new ArgumentException("祧位与承接位置必须不同。");
+    public Guid FatherId { get; private set; } = fatherId != childId ? Identity.Require(fatherId) : throw new ArgumentException("祧父不能是本人。");
+    public Guid FatherPlacementId { get; private set; } = Identity.Require(fatherPlacementId);
+}
+
+public sealed class TiaoMother(Guid lineageId, Guid tiaoSuccessionId, Guid motherId)
+{
+    public Guid LineageId { get; private set; } = Identity.Require(lineageId);
+    public Guid TiaoSuccessionId { get; private set; } = Identity.Require(tiaoSuccessionId);
+    public Guid MotherId { get; private set; } = Identity.Require(motherId);
+}
+
 // A recorded biological parent fact; other kinship types are not inferred here.
 public sealed class BiologicalParent(Guid id, Guid lineageId, Guid childId, Guid parentId, ParentRole role)
 {

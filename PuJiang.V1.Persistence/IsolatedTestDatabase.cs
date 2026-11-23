@@ -41,6 +41,8 @@ public sealed class V1Context : DbContext
     public DbSet<Placement> Placements => Set<Placement>();
     public DbSet<BiologicalParent> BiologicalParents => Set<BiologicalParent>();
     public DbSet<Succession> Successions => Set<Succession>();
+    public DbSet<TiaoSuccession> TiaoSuccessions => Set<TiaoSuccession>();
+    public DbSet<TiaoMother> TiaoMothers => Set<TiaoMother>();
     public DbSet<SpouseUnion> SpouseUnions => Set<SpouseUnion>();
     public DbSet<SpouseOrderGroup> SpouseOrderGroups => Set<SpouseOrderGroup>();
     public DbSet<SpouseOrderEntry> SpouseOrderEntries => Set<SpouseOrderEntry>();
@@ -103,6 +105,16 @@ public sealed class V1Context : DbContext
         b.Entity<Succession>().HasOne<Placement>().WithMany().HasForeignKey(x => new { x.LineageId, Id = x.BirthPlacementId, PersonId = x.ChildId }).HasPrincipalKey(x => new { x.LineageId, x.Id, x.PersonId }).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Succession>().HasOne<Placement>().WithMany().HasForeignKey(x => new { x.LineageId, Id = x.HeirPlacementId, PersonId = x.ChildId }).HasPrincipalKey(x => new { x.LineageId, x.Id, x.PersonId }).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Succession>().HasOne<Placement>().WithMany().HasForeignKey(x => new { x.LineageId, Id = x.HeirFatherPlacementId, PersonId = x.HeirFatherId }).HasPrincipalKey(x => new { x.LineageId, x.Id, x.PersonId }).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<TiaoSuccession>().ToTable("TiaoSuccessions", t => { t.HasCheckConstraint("CK_Tiao_Id", nonempty); t.HasCheckConstraint("CK_Tiao_Distinct", "SourcePlacementId <> TiaoPlacementId AND ChildId <> FatherId"); }).HasKey(x => x.Id);
+        b.Entity<TiaoSuccession>().HasAlternateKey(x => new { x.LineageId, x.Id });
+        b.Entity<TiaoSuccession>().HasIndex(x => new { x.LineageId, x.ChildId }).IsUnique();
+        b.Entity<TiaoSuccession>().HasIndex(x => new { x.LineageId, x.TiaoPlacementId }).IsUnique();
+        b.Entity<TiaoSuccession>().HasOne<Placement>().WithMany().HasForeignKey(x => new { x.LineageId, Id = x.SourcePlacementId, PersonId = x.ChildId }).HasPrincipalKey(x => new { x.LineageId, x.Id, x.PersonId }).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<TiaoSuccession>().HasOne<Placement>().WithMany().HasForeignKey(x => new { x.LineageId, Id = x.TiaoPlacementId, PersonId = x.ChildId }).HasPrincipalKey(x => new { x.LineageId, x.Id, x.PersonId }).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<TiaoSuccession>().HasOne<Placement>().WithMany().HasForeignKey(x => new { x.LineageId, Id = x.FatherPlacementId, PersonId = x.FatherId }).HasPrincipalKey(x => new { x.LineageId, x.Id, x.PersonId }).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<TiaoMother>().HasKey(x => new { x.LineageId, x.TiaoSuccessionId, x.MotherId });
+        b.Entity<TiaoMother>().HasOne<TiaoSuccession>().WithMany().HasForeignKey(x => new { x.LineageId, Id = x.TiaoSuccessionId }).HasPrincipalKey(x => new { x.LineageId, x.Id }).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<TiaoMother>().HasOne<Person>().WithMany().HasForeignKey(x => new { x.LineageId, Id = x.MotherId }).HasPrincipalKey(x => new { x.LineageId, x.Id }).OnDelete(DeleteBehavior.Restrict);
         b.Entity<SpouseUnion>().ToTable("SpouseUnions", t => { t.HasCheckConstraint("CK_SpouseUnion_Id", nonempty); t.HasCheckConstraint("CK_SpouseUnion_Distinct", "FatherId <> SpouseId"); }).HasKey(x => x.Id);
         b.Entity<SpouseUnion>().HasAlternateKey(x => new { x.LineageId, x.FatherId, x.Id });
         b.Entity<SpouseUnion>().HasIndex(x => new { x.LineageId, x.FatherId, x.SpouseId }).IsUnique();

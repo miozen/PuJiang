@@ -16,6 +16,32 @@ namespace PuJiang.Tests;
 public sealed class V1FirstRootWindowTests
 {
     [Fact, Trait("Category", "UI")]
+    public async Task Tiao_menu_confirms_multimother_and_keeps_original_descendants()
+    {
+        var (db,g,l)=await CreateAsync(); using var owned=db;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db)); var children=new ChildApplication(new IsolatedChildStore(db)); var spouses=new SpouseApplication(new IsolatedSpouseStore(db));
+        var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db)); var orders=new ChildOrderApplication(new IsolatedChildOrderStore(db)); var tiao=new TiaoApplication(new IsolatedTiaoStore(db));
+        var father=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"冯生父",1)); var child=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,father.PersonId,father.PlacementId,RootNameMode.Named,"冯祧子",0,2,1));
+        var target=Guid.NewGuid(); var tp=Guid.NewGuid(); await using(var c=db.OpenContext()){var p=new Person(target,l,"冯祧父",PersonSex.Male);p.SetGeneration(1);c.People.Add(p);c.Placements.Add(new Placement(tp,l,target));await c.SaveChangesAsync();}
+        await spouses.AddAsync(new(Guid.NewGuid(),g,l,target,tp,RootNameMode.Named,"虚构祧母"));
+        await RunSta(async()=>{var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,childOrders:orders,branches:new BranchApplication(new IsolatedBranchStore(db)),tiao:tiao);w.Show();try{
+            await w.ReadyForTest; await w.SelectForTest(child.PersonId,child.PlacementId);
+            var card=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is ChildNode n && n.PlacementId==child.PlacementId);
+            var item=Assert.IsType<System.Windows.Controls.ContextMenu>(card.ContextMenu).Items.OfType<System.Windows.Controls.MenuItem>().Single(x=>Equals(x.Header,"挂接为祧子"));
+            var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)}; bool picked=false,confirmed=false;
+            timer.Tick+=(_,_)=>{var picker=w.OwnedWindows.OfType<Window>().FirstOrDefault(x=>x.Title=="选择祧父");if(!picked && picker?.Content is System.Windows.Controls.StackPanel p){var box=p.Children.OfType<System.Windows.Controls.ComboBox>().Single();box.SelectedItem=box.Items.Cast<object>().Single(x=>x.ToString()!.Contains("冯祧父"));picked=true;p.Children.OfType<System.Windows.Controls.Button>().Single().RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));}
+                var confirm=w.OwnedWindows.OfType<Window>().FirstOrDefault(x=>x.Title=="确认承祧影响");if(!confirmed && confirm?.Content is System.Windows.Controls.StackPanel q){Assert.True(q.Children.OfType<System.Windows.Controls.CheckBox>().Single().IsChecked);confirmed=true;q.Children.OfType<System.Windows.Controls.StackPanel>().Single().Children.OfType<System.Windows.Controls.Button>().First().RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));}};
+            timer.Start();try{item.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));for(int i=0;i<1000 && !w.StatusForTest.Contains("已保存");i++)await Task.Delay(10);Assert.True(picked);Assert.True(confirmed);Assert.Contains("已保存",w.StatusForTest);}finally{timer.Stop();}
+            Assert.Equal(child.PersonId,w.FocusForTest.Person);Assert.NotEqual(child.PlacementId,w.FocusForTest.Placement);Assert.Contains("祧母：虚构祧母",w.FamilyTextForTest);var tiaoPlace=w.FocusForTest.Placement!.Value;
+            w.BeginChildForTest(); Assert.NotNull(w.InputForTest); w.SetInputForTest("后代"); await w.ConfirmForTest(); Assert.Contains("已保存",w.StatusForTest);
+            await using(var c=db.OpenContext()){var added=await c.People.SingleAsync(x=>x.Name=="冯后代");Assert.Equal(child.PlacementId,(await c.Placements.SingleAsync(x=>x.PersonId==added.Id)).ParentPlacementId);}
+            await w.SelectForTest(child.PersonId,tiaoPlace);var tiaoCard=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is ChildNode n && n.PlacementId==tiaoPlace);
+            var delete=Assert.IsType<System.Windows.Controls.ContextMenu>(tiaoCard.ContextMenu).Items.OfType<System.Windows.Controls.MenuItem>().Single(x=>Equals(x.Header,"删除祧子关系"));Assert.True(delete.IsEnabled);
+            var deleteTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)};bool answered=false;deleteTimer.Tick+=(_,_)=>{var dialog=FindWindow(null,"确认删除分支");if(!answered && dialog!=IntPtr.Zero){GetWindowThreadProcessId(dialog,out var pid);if(pid==(uint)Environment.ProcessId){answered=true;PostMessage(dialog,0x0111,(IntPtr)6,IntPtr.Zero);}}};deleteTimer.Start();try{delete.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));for(int i=0;i<1000 && !(answered&&w.StatusForTest.Contains("已保存"));i++)await Task.Delay(10);Assert.True(answered);Assert.Contains("已保存",w.StatusForTest);}finally{deleteTimer.Stop();}
+            await using(var c=db.OpenContext()){Assert.False(await c.TiaoSuccessions.AnyAsync());Assert.True(await c.Placements.AnyAsync(x=>x.Id==child.PlacementId));Assert.True(await c.People.AnyAsync(x=>x.Name=="冯后代"));}
+        }finally{w.Close();}});
+    }
+    [Fact, Trait("Category", "UI")]
     public async Task Heir_branch_delete_menu_confirms_and_cancel_preserves_birth()
     {
         var (db,g,l)=await CreateAsync();var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var children=new ChildApplication(new IsolatedChildStore(db));var spouses=new SpouseApplication(new IsolatedSpouseStore(db));var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));var orders=new ChildOrderApplication(new IsolatedChildOrderStore(db));var branches=new BranchApplication(new IsolatedBranchStore(db));var succession=new SuccessionApplication(new IsolatedSuccessionStore(db));
