@@ -11,7 +11,7 @@ using System.Windows.Shapes;
 namespace ZupuPaiBan.Views;
 
 // Isolated sample surface. The existing workbench and its legacy data path remain untouched.
-public sealed class V1FirstRootWindow : Window
+public sealed partial class V1FirstRootWindow : Window
 {
     private readonly FirstRootApplication _app;
     private readonly ChildApplication? _children;
@@ -83,6 +83,7 @@ public sealed class V1FirstRootWindow : Window
     private bool _profileDirty;
     private PersonSex? _selectedSex;
     private int _detailsVersion;
+    private bool _detailsReadFailed;
     private enum InputKind { Root, Child, Sibling, Spouse }
     private InputKind _inputKind;
     private IReadOnlyList<RootNode> _rootNodes = Array.Empty<RootNode>();
@@ -101,15 +102,16 @@ public sealed class V1FirstRootWindow : Window
     private double _contentWidth = 650, _contentHeight = 360;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal V1FirstRootWindow(FirstRootApplication app, Guid genealogy, Guid lineage, string surname, ChildApplication? children = null, SpouseApplication? spouses = null, PersonProfileApplication? profiles = null, LineageApplication? lineages = null, GenerationApplication? generations = null, ChildOrderApplication? childOrders = null, BranchApplication? branches = null, SuccessionApplication? succession = null, TiaoApplication? tiao = null)
+    internal V1FirstRootWindow(FirstRootApplication app, Guid genealogy, Guid lineage, string surname, ChildApplication? children = null, SpouseApplication? spouses = null, PersonProfileApplication? profiles = null, LineageApplication? lineages = null, GenerationApplication? generations = null, ChildOrderApplication? childOrders = null, BranchApplication? branches = null, SuccessionApplication? succession = null, TiaoApplication? tiao = null, SearchLocationApplication? search = null)
     {
         _app = app; _genealogy = genealogy; _lineage = lineage; _surname = surname;
-        _children = children; _spouses = spouses; _profiles = profiles; _lineages = lineages; _generations = generations; _childOrders = childOrders; _branches = branches; _succession = succession; _tiao = tiao;
+        _children = children; _spouses = spouses; _profiles = profiles; _lineages = lineages; _generations = generations; _childOrders = childOrders; _branches = branches; _succession = succession; _tiao = tiao; _searchApp = search;
         Title = "世系编修工作台 — V1 虚构隔离样本"; Width = 1100; Height = 720; MinWidth = 760; MinHeight = 480;
         var outer = new DockPanel(); DockPanel.SetDock(_status, Dock.Bottom); outer.Children.Add(_status);
         var grid = new Grid(); grid.ColumnDefinitions.Add(new() { Width = new GridLength(210) }); grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = new GridLength(300) });
         var left = new StackPanel { Margin = new Thickness(12) }; left.Children.Add(new TextBlock { Text = "谱系管理", FontSize = 17 }); left.Children.Add(new TextBlock { Text = "虚构修谱项目", Margin = new Thickness(0, 12, 0, 0) });
         if (_lineages is not null) { var addLineage = new Button { Content="新建谱系", Margin=new Thickness(0,8,0,0), Padding=new Thickness(6) }; left.Children.Add(addLineage); left.Children.Add(_lineageList); addLineage.Click += async (_,_) => await CreateLineageAsync(); _lineageList.SelectionChanged += async (_,_) => { if (!_navigation && _lineageList.SelectedItem is LineageSummary item && item.Id != _lineage) await SwitchLineageAsync(item.Id); }; }
+        AddSearchControls(left);
         grid.Children.Add(left);
         var center = new DockPanel { Margin = new Thickness(8) }; _canvasPanel = center; Grid.SetColumn(center, 1);
         var notice = new TextBlock { Text = "隔离虚构样本；重新进入时可打开上次使用的样本。", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) }; DockPanel.SetDock(notice, Dock.Top); center.Children.Add(notice);
@@ -162,7 +164,7 @@ public sealed class V1FirstRootWindow : Window
         if (_lineages is null || _navigation || !await PrepareNavigationAsync()) return;
         var dialog=new V1LineageCreateDialog(_lineages,_genealogy,_surname) { Owner=this }; if (dialog.ShowDialog()!=true || dialog.Command is null) return;
         var previous=_lineage;
-        try { _navigation=true; _lineage=dialog.CreatedId; ClearFocus(); await ReloadCoreAsync(); _home.Visibility=Visibility.Collapsed; if(_canvasPanel is not null)_canvasPanel.Visibility=Visibility.Visible; _navigation=false; await ReloadLineagesAsync(); await PromptRootAsync(); }
+        try { _navigation=true; _lineage=dialog.CreatedId; InvalidateSearch(); ClearFocus(); await ReloadCoreAsync(); _home.Visibility=Visibility.Collapsed; if(_canvasPanel is not null)_canvasPanel.Visibility=Visibility.Visible; _navigation=false; await ReloadLineagesAsync(); await PromptRootAsync(); }
         catch(Exception error) { _lineage=previous; try { await ReloadCoreAsync(); await ReloadLineagesAsync(); } catch { _loadedOk=false; UpdateButtons(); } _status.Text=$"谱系已创建，但读取失败：{error.Message}。请重新选择。"; }
         finally { _navigation=false; }
     }
@@ -170,7 +172,7 @@ public sealed class V1FirstRootWindow : Window
     {
         if (_lineages is null || _navigation) return;
         _navigation=true; _lineageList.IsEnabled=false;
-        try { if (!await PrepareNavigationAsync()) return; var home=await _lineages.ReadHomeAsync(_genealogy,target); _lineage=target; ClearFocus(); _rootNodes=Array.Empty<RootNode>(); _childNodes=Array.Empty<ChildNode>(); _loadedOk=false; ShowLineageHome(home); }
+        try { if (!await PrepareNavigationAsync()) return; var home=await _lineages.ReadHomeAsync(_genealogy,target); _lineage=target; InvalidateSearch(); ClearFocus(); _rootNodes=Array.Empty<RootNode>(); _childNodes=Array.Empty<ChildNode>(); _loadedOk=false; ShowLineageHome(home); }
         catch(Exception error) { _status.Text=$"切换失败：{error.Message}"; }
         finally { _navigation=false; _lineageList.IsEnabled=true; await ReloadLineagesAsync(); }
     }
@@ -443,6 +445,7 @@ public sealed class V1FirstRootWindow : Window
     private async Task ReloadAsync()
     {
         if (_saving || HasPending || _input is not null || _profileDirty) { _status.Text = "请先完成当前输入。"; return; }
+        InvalidateSearch();
         _saving = true; UpdateButtons();
         try { await ReloadCoreAsync(); _status.Text = "已读取隔离样本。"; }
         catch (Exception error) { _status.Text = $"读取失败：{error.Message}"; }
@@ -888,6 +891,7 @@ public sealed class V1FirstRootWindow : Window
             _pendingProfile = new(Guid.NewGuid(), _genealogy, _lineage, profile.PersonId, profile.PlacementId, name.Text.Trim(), chosen, profile.Name, profile.Sex);
             await SubmitFamilyAsync();
         }
+        _saveCurrentEditor = SaveProfile;
         name.TextChanged += (_, _) => MarkDirty();
         name.PreviewKeyDown += async (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; await SaveProfile(); } };
         name.LostKeyboardFocus += async (_, _) => { await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background); await SaveProfile(); };
@@ -907,6 +911,7 @@ public sealed class V1FirstRootWindow : Window
             _pendingRootParents = new(Guid.NewGuid(), _genealogy, _lineage, person, placement, father.Text.Trim(), mother.Text.Trim(), parents.Evidence);
             await SubmitBranchAsync();
         }
+        _saveCurrentEditor = Save;
         async Task HandleParentKey(KeyEventArgs e) { if (e.Key == Key.Enter) { e.Handled = true; await Save(); } else if (e.Key == Key.Escape && !_saving && !HasPending) { e.Handled = true; father.Text = parents.FatherName ?? ""; mother.Text = parents.MotherName ?? ""; MarkDirty(); } }
         father.TextChanged += (_, _) => MarkDirty(); mother.TextChanged += (_, _) => MarkDirty();
         father.PreviewKeyDown += async (_, e) => await HandleParentKey(e); mother.PreviewKeyDown += async (_, e) => await HandleParentKey(e);
@@ -915,6 +920,8 @@ public sealed class V1FirstRootWindow : Window
     }
     private async Task RefreshFamilyDetailsAsync()
     {
+        _saveCurrentEditor = null;
+        _detailsReadFailed = false;
         var version = ++_detailsVersion;
         var readingOwnOrder = false;
         _familyDetails.Children.Clear();
@@ -1083,6 +1090,7 @@ public sealed class V1FirstRootWindow : Window
         catch (Exception error)
         {
             if (version != _detailsVersion || _personId != person || _placementId != placement) return;
+            _detailsReadFailed = true;
             _familyDetails.Children.Add(new TextBlock { Text = $"关系资料读取失败：{error.Message}", TextWrapping = TextWrapping.Wrap });
             if (readingOwnOrder && error.Message.Contains("配偶排序"))
             {

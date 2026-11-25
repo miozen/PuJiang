@@ -306,7 +306,7 @@ public sealed class WorkbenchProfileWindow : Window
             var branches = new PuJiang.V1.Application.BranchApplication(new PuJiang.V1.Persistence.IsolatedBranchStore(_v1Sample.Database));
             var succession = new PuJiang.V1.Application.SuccessionApplication(new PuJiang.V1.Persistence.IsolatedSuccessionStore(_v1Sample.Database));
             var tiao = new PuJiang.V1.Application.TiaoApplication(new PuJiang.V1.Persistence.IsolatedTiaoStore(_v1Sample.Database));
-            new V1FirstRootWindow(app, _v1Sample.GenealogyId, _v1Sample.LineageId, _v1Sample.Surname, children, spouses, profiles, lineages, generations, childOrders, branches, succession, tiao) { Owner = this }.Show();
+            new V1FirstRootWindow(app, _v1Sample.GenealogyId, _v1Sample.LineageId, _v1Sample.Surname, children, spouses, profiles, lineages, generations, childOrders, branches, succession, tiao, new PuJiang.V1.Application.SearchLocationApplication(new PuJiang.V1.Persistence.IsolatedSearchLocationStore(_v1Sample.Database))) { Owner = this }.Show();
         }
         catch (Exception error) { _status.Text = $"隔离样本无法打开：{error.Message}"; }
         finally { _v1Opening = false; }
