@@ -109,6 +109,18 @@ public sealed class V1FirstRootWindowTests
         var wife=await spouses.AddAsync(new(Guid.NewGuid(),g,l,target,targetPlace,RootNameMode.Named,"虚构嗣母"));
         var preview=await succession.PreviewAsync(g,l,child.PersonId,child.PlacementId,targetPlace);var adopted=await succession.CreateAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,targetPlace,preview.Evidence));
         for(var pass=0;pass<2;pass++) await RunSta(async()=>{var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,childOrders:orders,succession:succession);w.Show();try{await w.ReadyForTest;Assert.Equal(3,w.ChildCountForTest);await w.SelectForTest(child.PersonId,child.PlacementId);Assert.Equal(child.PlacementId,w.FocusForTest.Placement);await w.SelectForTest(child.PersonId,adopted.HeirPlacementId);Assert.Equal(child.PersonId,w.FocusForTest.Person);Assert.Equal(adopted.HeirPlacementId,w.FocusForTest.Placement);Assert.Contains("生父：冯生父",w.FamilyTextForTest);Assert.Contains(wife.PersonId,w.MotherCandidateIdsForTest);}finally{w.Close();}});
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, g, l, "冯", children, spouses, profiles, childOrders: orders, succession: succession, expansion: new IsolatedExpansionStore(db)); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.ToggleExpansionForTest(targetPlace);
+                Assert.DoesNotContain(w.CanvasForTest.Children.OfType<System.Windows.Shapes.Polyline>(), x => Equals(x.Tag, adopted.HeirPlacementId));
+                await w.ToggleExpansionForTest(targetPlace); await w.SelectForTest(child.PersonId, adopted.HeirPlacementId);
+                Assert.Equal(System.Windows.Media.Brushes.DodgerBlue, w.CanvasForTest.Children.OfType<System.Windows.Shapes.Polyline>().Single(x => Equals(x.Tag, adopted.HeirPlacementId)).Stroke);
+            }
+            finally { w.Close(); }
+        });
     }
     [Fact, Trait("Category", "UI")]
     public async Task Detached_child_remains_visible_with_parents_after_branch_deletion_and_reopen()
@@ -660,6 +672,215 @@ public sealed class V1FirstRootWindowTests
         });
         await using var legacy = legacyDb.CreateContext(); Assert.Empty(await legacy.People.ToListAsync());
     }
+    [Fact, Trait("Category", "UI")]
+    public async Task Selected_position_highlights_only_its_ancestor_edges()
+    {
+        var (db, genealogy, lineage) = await CreateAsync(); using var owned = db;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db));
+        var children = new ChildApplication(new IsolatedChildStore(db));
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(), genealogy, lineage, RootNameMode.Named, "冯虚构根", 1));
+        var first = await children.ExecuteAsync(new(Guid.NewGuid(), genealogy, lineage, root.PersonId, root.PlacementId, RootNameMode.Named, "冯虚构甲", 0, 2, 1));
+        var second = await children.ExecuteAsync(new(Guid.NewGuid(), genealogy, lineage, root.PersonId, root.PlacementId, RootNameMode.Named, "冯虚构乙", 0, 2, 1));
+        await RunSta(async () =>
+        {
+            var window = new V1FirstRootWindow(roots, genealogy, lineage, "冯", children); window.Show();
+            try
+            {
+                await window.ReadyForTest;
+                await window.SelectForTest(first.PersonId, first.PlacementId);
+                var lines = window.CanvasForTest.Children.OfType<System.Windows.Shapes.Polyline>().ToArray();
+                Assert.Equal(System.Windows.Media.Brushes.DodgerBlue, lines.Single(x => Equals(x.Tag, first.PlacementId)).Stroke);
+                Assert.Equal(System.Windows.Media.Brushes.Gray, lines.Single(x => Equals(x.Tag, second.PlacementId)).Stroke);
+                await window.SelectForTest(root.PersonId, root.PlacementId);
+                Assert.All(window.CanvasForTest.Children.OfType<System.Windows.Shapes.Polyline>(), x => Assert.Equal(System.Windows.Media.Brushes.Gray, x.Stroke));
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Canvas_redraw_preserves_child_draft_and_focus()
+    {
+        var (db, genealogy, lineage) = await CreateAsync(); using var owned = db;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db));
+        var children = new ChildApplication(new IsolatedChildStore(db));
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(), genealogy, lineage, RootNameMode.Named, "冯虚构父", 1));
+        await RunSta(async () =>
+        {
+            var window = new V1FirstRootWindow(roots, genealogy, lineage, "冯", children); window.Show();
+            try
+            {
+                await window.ReadyForTest;
+                await window.SelectForTest(root.PersonId, root.PlacementId);
+                window.BeginChildForTest(); window.SetInputForTest("未完成");
+                Assert.True(window.DraftAttachedForTest);
+                Assert.True(window.DraftFocusedForTest);
+                window.RedrawForTest();
+                Assert.Equal("未完成", window.InputForTest);
+                Assert.True(window.DraftAttachedForTest);
+                Assert.True(window.DraftFocusedForTest);
+                window.CancelForTest();
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Expansion_preserves_draft_and_search_reopens_selected_path()
+    {
+        var (db, genealogy, lineage) = await CreateAsync(); using var owned = db;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db));
+        var children = new ChildApplication(new IsolatedChildStore(db));
+        var search = new SearchLocationApplication(new IsolatedSearchLocationStore(db));
+        var expansion = new IsolatedExpansionStore(db);
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(), genealogy, lineage, RootNameMode.Named, "冯虚构根", 1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(), genealogy, lineage, root.PersonId, root.PlacementId, RootNameMode.Named, "冯虚构子", 0, 2, 1));
+        var grandchild = await children.ExecuteAsync(new(Guid.NewGuid(), genealogy, lineage, child.PersonId, child.PlacementId, RootNameMode.Named, "冯虚构孙", 0, 3, 2));
+        await RunSta(async () =>
+        {
+            var window = new V1FirstRootWindow(roots, genealogy, lineage, "冯", children, search: search, expansion: expansion); window.Show();
+            try
+            {
+                await window.ReadyForTest;
+                var parentLine = window.CanvasForTest.Children.OfType<System.Windows.Shapes.Polyline>().Single(x => Equals(x.Tag, child.PlacementId));
+                var parentToggle = window.CanvasForTest.Children.OfType<System.Windows.Controls.Button>().Single(x => Equals(x.Tag, root.PlacementId));
+                Assert.Equal(parentLine.Points[1].X, System.Windows.Controls.Canvas.GetLeft(parentToggle) + parentToggle.Width / 2, 6);
+                Assert.Equal(parentLine.Points[1].Y, System.Windows.Controls.Canvas.GetTop(parentToggle) + parentToggle.Height / 2, 6);
+                await window.SelectForTest(grandchild.PersonId, grandchild.PlacementId);
+                await window.ToggleExpansionForTest(root.PlacementId);
+                Assert.Equal(root.PlacementId, window.FocusForTest.Placement);
+                await window.ToggleExpansionForTest(root.PlacementId);
+                await window.SelectForTest(root.PersonId, root.PlacementId);
+                window.BeginChildForTest(); window.SetInputForTest("未完成");
+                await window.ToggleExpansionForTest(child.PlacementId);
+                Assert.True(window.CollapsedForTest(child.PlacementId));
+                Assert.Equal("未完成", window.InputForTest); Assert.True(window.DraftAttachedForTest); Assert.True(window.DraftFocusedForTest);
+                window.SetInputForTest("");
+                await window.ToggleExpansionForTest(root.PlacementId);
+                Assert.False(window.CollapsedForTest(root.PlacementId)); Assert.Equal("", window.InputForTest);
+                window.CancelForTest();
+                await window.ToggleExpansionForTest(root.PlacementId);
+                Assert.True(window.CollapsedForTest(root.PlacementId));
+                await window.SearchForTest("虚构孙");
+                await window.LocateSearchForTest(Assert.Single(window.SearchResultsForTest));
+                Assert.Equal(grandchild.PlacementId, window.FocusForTest.Placement);
+                Assert.False(window.CollapsedForTest(root.PlacementId)); Assert.False(window.CollapsedForTest(child.PlacementId));
+            }
+            finally { if (window.InputForTest is not null) window.CancelForTest(); window.Close(); }
+            var reopened = new V1FirstRootWindow(roots, genealogy, lineage, "冯", children, search: search, expansion: expansion); reopened.Show();
+            try { await reopened.ReadyForTest; Assert.False(reopened.CollapsedForTest(root.PlacementId)); Assert.False(reopened.CollapsedForTest(child.PlacementId)); }
+            finally { reopened.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Tiao_child_draft_expands_original_branch_and_keeps_tiao_focus()
+    {
+        var (db, g, l) = await CreateAsync(); using var owned = db;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var children = new ChildApplication(new IsolatedChildStore(db));
+        var tiao = new TiaoApplication(new IsolatedTiaoStore(db)); var expansion = new IsolatedExpansionStore(db);
+        var father = await roots.ExecuteAsync(new(Guid.NewGuid(), g, l, RootNameMode.Named, "冯原父", 1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(), g, l, father.PersonId, father.PlacementId, RootNameMode.Named, "冯祧子", 0, 2, 1));
+        await children.ExecuteAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, RootNameMode.Named, "冯原后代", 0, 3, 2));
+        var other = Guid.NewGuid(); var otherPlace = Guid.NewGuid();
+        await using (var c = db.OpenContext()) { var person = new Person(other, l, "冯祧父", PersonSex.Male); person.SetGeneration(1); c.People.Add(person); c.Placements.Add(new Placement(otherPlace, l, other)); await c.SaveChangesAsync(); }
+        var preview = await tiao.PreviewAsync(g, l, child.PersonId, child.PlacementId, otherPlace);
+        var created = await tiao.CreateAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, otherPlace, Array.Empty<Guid>(), preview.Evidence));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, g, l, "冯", children, tiao: tiao, expansion: expansion); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.ToggleExpansionForTest(child.PlacementId); await w.ToggleExpansionForTest(father.PlacementId);
+                await w.SelectForTest(child.PersonId, created.PlacementId);
+                await w.BeginChildInputForTest();
+                Assert.False(w.CollapsedForTest(father.PlacementId)); Assert.False(w.CollapsedForTest(child.PlacementId));
+                Assert.Equal(created.PlacementId, w.FocusForTest.Placement); Assert.True(w.DraftAttachedForTest);
+                w.CancelForTest(); Assert.False(w.CollapsedForTest(father.PlacementId)); Assert.False(w.CollapsedForTest(child.PlacementId));
+                await w.BeginChildInputForTest(); w.SetInputForTest("新后代"); await w.ConfirmForTest();
+                var newPlace = Assert.IsType<Guid>(w.FocusForTest.Placement);
+                await using var c = db.OpenContext(); Assert.Equal(child.PlacementId, (await c.Placements.SingleAsync(x => x.Id == newPlace)).ParentPlacementId);
+            }
+            finally { if (w.InputForTest is not null) w.CancelForTest(); w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Search_does_not_navigate_when_expansion_save_fails()
+    {
+        var (db, g, l) = await CreateAsync(); using var owned = db;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var children = new ChildApplication(new IsolatedChildStore(db));
+        var search = new SearchLocationApplication(new IsolatedSearchLocationStore(db)); var expansion = new IsolatedExpansionStore(db);
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(), g, l, RootNameMode.Named, "冯父", 1));
+        await children.ExecuteAsync(new(Guid.NewGuid(), g, l, root.PersonId, root.PlacementId, RootNameMode.Named, "冯隐藏子", 0, 2, 1));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, g, l, "冯", children, search: search, expansion: expansion); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SelectForTest(root.PersonId, root.PlacementId); await w.ToggleExpansionForTest(root.PlacementId);
+                await using (var c = db.OpenContext()) await c.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailExpansionUpdate BEFORE UPDATE ON ExpansionStates BEGIN SELECT RAISE(ABORT, 'injected'); END");
+                await w.SearchForTest("隐藏子"); await w.LocateSearchForTest(Assert.Single(w.SearchResultsForTest));
+                Assert.Equal(root.PlacementId, w.FocusForTest.Placement); Assert.True(w.CollapsedForTest(root.PlacementId));
+                Assert.Contains("未保存", w.StatusForTest);
+            }
+            finally { w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Search_waits_for_unknown_expansion_receipt_and_then_continues()
+    {
+        var (db, g, l) = await CreateAsync(); using var owned = db;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var children = new ChildApplication(new IsolatedChildStore(db));
+        var search = new SearchLocationApplication(new IsolatedSearchLocationStore(db)); var expansion = new IsolatedExpansionStore(db);
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(), g, l, RootNameMode.Named, "冯父", 1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(), g, l, root.PersonId, root.PlacementId, RootNameMode.Named, "冯待定位", 0, 2, 1));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, g, l, "冯", children, search: search, expansion: expansion); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SelectForTest(root.PersonId, root.PlacementId); await w.ToggleExpansionForTest(root.PlacementId);
+                expansion.AfterCommitForTest = () => { expansion.AfterCommitForTest = null; throw new IOException("响应丢失"); };
+                expansion.BeforeReceiptForTest = () => throw new IOException("暂时无法核实");
+                await w.SearchForTest("待定位"); await w.LocateSearchForTest(Assert.Single(w.SearchResultsForTest));
+                Assert.True(w.ExpansionPendingForTest); Assert.Equal(root.PlacementId, w.FocusForTest.Placement);
+                expansion.BeforeReceiptForTest = null;
+                await w.RetryExpansionForTest();
+                Assert.False(w.ExpansionPendingForTest); Assert.Equal(child.PlacementId, w.FocusForTest.Placement);
+                Assert.False(w.CollapsedForTest(root.PlacementId));
+            }
+            finally { expansion.AfterCommitForTest = null; expansion.BeforeReceiptForTest = null; w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Unknown_unrelated_expansion_preserves_live_draft_and_focus()
+    {
+        var (db, g, l) = await CreateAsync(); using var owned = db;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var children = new ChildApplication(new IsolatedChildStore(db)); var expansion = new IsolatedExpansionStore(db);
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(), g, l, RootNameMode.Named, "冯父", 1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(), g, l, root.PersonId, root.PlacementId, RootNameMode.Named, "冯子", 0, 2, 1));
+        await children.ExecuteAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, RootNameMode.Named, "冯孙", 0, 3, 2));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, g, l, "冯", children, expansion: expansion); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SelectForTest(root.PersonId, root.PlacementId); w.BeginChildForTest(); w.SetInputForTest("草稿");
+                expansion.AfterCommitForTest = () => { expansion.AfterCommitForTest = null; throw new IOException("响应丢失"); };
+                expansion.BeforeReceiptForTest = () => throw new IOException("暂时无法核实");
+                await w.ToggleExpansionForTest(child.PlacementId);
+                Assert.True(w.ExpansionPendingForTest); Assert.Equal("草稿", w.InputForTest); Assert.True(w.DraftFocusedForTest);
+                expansion.BeforeReceiptForTest = null; await w.RetryExpansionForTest();
+                Assert.False(w.ExpansionPendingForTest); Assert.True(w.CollapsedForTest(child.PlacementId));
+                Assert.Equal("草稿", w.InputForTest); Assert.True(w.DraftFocusedForTest); w.CancelForTest();
+            }
+            finally { expansion.AfterCommitForTest = null; expansion.BeforeReceiptForTest = null; if (w.ExpansionPendingForTest) await w.RetryExpansionForTest(); if (w.InputForTest is not null) w.CancelForTest(); w.Close(); }
+        });
+    }
+
     private static async Task RunSta(Func<Task> action)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

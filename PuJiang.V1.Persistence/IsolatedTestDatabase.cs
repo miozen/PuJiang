@@ -61,6 +61,9 @@ public sealed class V1Context : DbContext
     internal DbSet<SpouseReceipt> SpouseReceipts => Set<SpouseReceipt>();
     internal DbSet<MotherReceipt> MotherReceipts => Set<MotherReceipt>();
     internal DbSet<PersonProfileReceipt> PersonProfileReceipts => Set<PersonProfileReceipt>();
+    internal DbSet<ExpansionState> ExpansionStates => Set<ExpansionState>();
+    internal DbSet<ExpansionReceipt> ExpansionReceipts => Set<ExpansionReceipt>();
+    internal DbSet<ExpansionVersion> ExpansionVersions => Set<ExpansionVersion>();
     protected override void OnConfiguring(DbContextOptionsBuilder options) => options.UseSqlite(_connectionString);
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -136,5 +139,8 @@ public sealed class V1Context : DbContext
         b.Entity<SpouseReceipt>().Property(x => x.Name).IsRequired();
         b.Entity<MotherReceipt>().HasKey(x => x.OperationId);
         b.Entity<PersonProfileReceipt>().HasKey(x => x.OperationId);
+        b.Entity<ExpansionState>().HasKey(x => new { x.GenealogyId, x.LineageId, x.ViewMode, x.PlacementId });
+        b.Entity<ExpansionReceipt>().HasKey(x => x.OperationId);
+        b.Entity<ExpansionVersion>().HasKey(x => new { x.GenealogyId, x.LineageId, x.ViewMode });
     }
 }

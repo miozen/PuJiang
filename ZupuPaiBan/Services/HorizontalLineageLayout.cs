@@ -12,7 +12,7 @@ public sealed class HorizontalLayoutException(string message) : ArgumentExceptio
 
 public static class HorizontalLineageLayout
 {
-    private const double ColumnGap = 64;
+    internal const double ColumnGap = 64;
     private const double RowGap = 24;
 
     public static HorizontalLayoutResult Calculate(

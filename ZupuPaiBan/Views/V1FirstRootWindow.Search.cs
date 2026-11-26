@@ -55,7 +55,7 @@ public sealed partial class V1FirstRootWindow
 
     private async Task SearchLocationsAsync()
     {
-        if (_searchApp is null || _navigation || _searchLocating) return;
+        if (_searchApp is null || _navigation || _searchLocating || _expansionBusy || _pendingExpansion is not null) return;
         var version = ++_searchVersion; var lineage = _lineage; var query = _searchName.Text.Trim();
         _searchResults.ItemsSource = null;
         if (query.Length == 0) { _status.Text = "请输入姓名。"; return; }
@@ -109,6 +109,12 @@ public sealed partial class V1FirstRootWindow
                 if (version != _searchVersion || lineage != _lineage) return;
                 if (_personId != oldPerson || _placementId != oldPlace) { if (_personId is null && _placementId is null) _status.Text = "原选中位置已失效，请重新搜索。"; return; }
                 if (!_rootNodes.Any(x => x.PersonId == selected.PersonId && x.PlacementId == selected.PlacementId) && !_childNodes.Any(x => x.PersonId == selected.PersonId && x.PlacementId == selected.PlacementId)) throw new InvalidOperationException("目标位置已失效。");
+                if (!await ExpandPathAsync(selected.PlacementId, false, LocateSearchResultAsync)) return;
+                if (version != _searchVersion || lineage != _lineage || _personId != oldPerson || _placementId != oldPlace) return;
+                await ReloadCoreAsync();
+                if (version != _searchVersion || lineage != _lineage || _personId != oldPerson || _placementId != oldPlace || !PlacementTopology().Visible(_expansionSnapshot?.Collapsed ?? new HashSet<Guid>()).Contains(selected.PlacementId)) throw new InvalidOperationException("目标路径已变化。");
+                var afterExpansion = await _searchApp.SearchAsync(_genealogy, lineage, query);
+                if (version != _searchVersion || lineage != _lineage || !afterExpansion.Contains(selected)) throw new InvalidOperationException("目标已变化。");
                 _home.Visibility = Visibility.Collapsed; if (_canvasPanel is not null) _canvasPanel.Visibility = Visibility.Visible;
                 _personId = selected.PersonId; _placementId = selected.PlacementId; targetApplied = true; UpdateSelection();
                 await RefreshFamilyDetailsAsync();

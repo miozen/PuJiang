@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using PuJiang.V1.Application;
 using PuJiang.Domain;
+using PuJiang.V1.Persistence;
 using ZupuPaiBan.Services;
 using System.Windows.Shapes;
 
@@ -91,7 +92,7 @@ public sealed partial class V1FirstRootWindow : Window
     private IReadOnlyList<SpouseNode> _visibleSpouses = Array.Empty<SpouseNode>();
     private Point? _draftLocation;
     private readonly Guid _draftId = Guid.NewGuid();
-    private bool HasPending => _pending is not null || _pendingChild is not null || _pendingSibling is not null || _pendingSpouse is not null || _pendingMother is not null || _pendingProfile is not null || _pendingMove is not null || _pendingChildOrder is not null || _pendingDetach is not null || _pendingAttach is not null || _pendingDelete is not null || _pendingSpouseDelete is not null || _pendingRootParents is not null || _pendingSuccession is not null || _pendingHeirMother is not null || _pendingTiao is not null || _pendingTiaoMothers is not null;
+    private bool HasPending => _expansionBusy || _pendingExpansion is not null || _pending is not null || _pendingChild is not null || _pendingSibling is not null || _pendingSpouse is not null || _pendingMother is not null || _pendingProfile is not null || _pendingMove is not null || _pendingChildOrder is not null || _pendingDetach is not null || _pendingAttach is not null || _pendingDelete is not null || _pendingSpouseDelete is not null || _pendingRootParents is not null || _pendingSuccession is not null || _pendingHeirMother is not null || _pendingTiao is not null || _pendingTiaoMothers is not null;
     private bool _saving, _uncertain, _hasRoot, _loadedOk;
     private Guid? _personId, _placementId;
     private Point? _panStart;
@@ -102,12 +103,14 @@ public sealed partial class V1FirstRootWindow : Window
     private double _contentWidth = 650, _contentHeight = 360;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal V1FirstRootWindow(FirstRootApplication app, Guid genealogy, Guid lineage, string surname, ChildApplication? children = null, SpouseApplication? spouses = null, PersonProfileApplication? profiles = null, LineageApplication? lineages = null, GenerationApplication? generations = null, ChildOrderApplication? childOrders = null, BranchApplication? branches = null, SuccessionApplication? succession = null, TiaoApplication? tiao = null, SearchLocationApplication? search = null)
+    internal V1FirstRootWindow(FirstRootApplication app, Guid genealogy, Guid lineage, string surname, ChildApplication? children = null, SpouseApplication? spouses = null, PersonProfileApplication? profiles = null, LineageApplication? lineages = null, GenerationApplication? generations = null, ChildOrderApplication? childOrders = null, BranchApplication? branches = null, SuccessionApplication? succession = null, TiaoApplication? tiao = null, SearchLocationApplication? search = null, IsolatedExpansionStore? expansion = null)
     {
         _app = app; _genealogy = genealogy; _lineage = lineage; _surname = surname;
         _children = children; _spouses = spouses; _profiles = profiles; _lineages = lineages; _generations = generations; _childOrders = childOrders; _branches = branches; _succession = succession; _tiao = tiao; _searchApp = search;
+        _expansion = expansion;
         Title = "世系编修工作台 — V1 虚构隔离样本"; Width = 1100; Height = 720; MinWidth = 760; MinHeight = 480;
         var outer = new DockPanel(); DockPanel.SetDock(_status, Dock.Bottom); outer.Children.Add(_status);
+        DockPanel.SetDock(_retryExpansion, Dock.Bottom); outer.Children.Add(_retryExpansion); _retryExpansion.Click += async (_, _) => await RetryExpansionAsync();
         var grid = new Grid(); grid.ColumnDefinitions.Add(new() { Width = new GridLength(210) }); grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = new GridLength(300) });
         var left = new StackPanel { Margin = new Thickness(12) }; left.Children.Add(new TextBlock { Text = "谱系管理", FontSize = 17 }); left.Children.Add(new TextBlock { Text = "虚构修谱项目", Margin = new Thickness(0, 12, 0, 0) });
         if (_lineages is not null) { var addLineage = new Button { Content="新建谱系", Margin=new Thickness(0,8,0,0), Padding=new Thickness(6) }; left.Children.Add(addLineage); left.Children.Add(_lineageList); addLineage.Click += async (_,_) => await CreateLineageAsync(); _lineageList.SelectionChanged += async (_,_) => { if (!_navigation && _lineageList.SelectedItem is LineageSummary item && item.Id != _lineage) await SwitchLineageAsync(item.Id); }; }
@@ -125,7 +128,7 @@ public sealed partial class V1FirstRootWindow : Window
         outer.Children.Add(grid); Content = outer;
         _create.Click += (_, _) => BeginNamed();
         _reload.Click += async (_, _) => await ReloadAsync();
-        _addChild.Click += (_, _) => BeginFamilyInput(InputKind.Child);
+        _addChild.Click += async (_, _) => { try { await BeginChildInputAsync(); } catch (Exception error) { _status.Text = $"无法打开子女草稿：{error.Message}"; } };
         _addSibling.Click += (_, _) => BeginSiblingInput();
         _addSpouse.Click += (_, _) => BeginFamilyInput(InputKind.Spouse);
         _retry.Click += async (_, _) => { if (_pendingTiao is not null || _pendingTiaoMothers is not null) await SubmitTiaoAsync(); else if (_pendingSuccession is not null || _pendingHeirMother is not null) await SubmitSuccessionAsync(); else if (_pendingDetach is not null || _pendingAttach is not null || _pendingDelete is not null || _pendingSpouseDelete is not null || _pendingRootParents is not null) await SubmitBranchAsync(); else if (_pendingChildOrder is not null) await SubmitChildOrderAsync(); else if (_pending is not null) await SubmitPendingAsync(); else await SubmitFamilyAsync(); };
@@ -135,7 +138,7 @@ public sealed partial class V1FirstRootWindow : Window
         _scroll.PreviewMouseWheel += (_, e) => { var point = e.GetPosition(_scroll); var old = _scale.ScaleX; var next = Math.Clamp(old * (e.Delta > 0 ? 1.15 : 1 / 1.15), 0.4, 2.5); var x = (_scroll.HorizontalOffset + point.X) / old; var y = (_scroll.VerticalOffset + point.Y) / old; _scale.ScaleX = _scale.ScaleY = next; _scroll.UpdateLayout(); _scroll.ScrollToHorizontalOffset(x * next - point.X); _scroll.ScrollToVerticalOffset(y * next - point.Y); UpdateGenerationHeader(); e.Handled = true; };
         _canvas.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource != _canvas || _saving) return; _panStart = e.GetPosition(_scroll); _panOffset = new(_scroll.HorizontalOffset, _scroll.VerticalOffset); _dragged = false; _canvas.CaptureMouse(); e.Handled = true; };
         _canvas.MouseMove += (_, e) => { if (_panStart is not Point start || e.LeftButton != MouseButtonState.Pressed) return; var delta = e.GetPosition(_scroll) - start; if (Math.Abs(delta.X) >= SystemParameters.MinimumHorizontalDragDistance || Math.Abs(delta.Y) >= SystemParameters.MinimumVerticalDragDistance) _dragged = true; if (_dragged) { _scroll.ScrollToHorizontalOffset(_panOffset.X - delta.X); _scroll.ScrollToVerticalOffset(_panOffset.Y - delta.Y); } };
-        _canvas.MouseLeftButtonUp += async (_, e) => { if (_panStart is null) return; _panStart = null; _canvas.ReleaseMouseCapture(); e.Handled = true; if (_dragged) return; if (_input is not null && !_uncertain) await ConfirmNamedAsync(); else if (_input is null && !_uncertain && !_profileDirty) ClearFocus(); };
+        _canvas.MouseLeftButtonUp += async (_, e) => { if (_panStart is null) return; _panStart = null; _canvas.ReleaseMouseCapture(); e.Handled = true; if (_dragged || _expansionBusy || _pendingExpansion is not null) return; if (_input is not null && !_uncertain) await ConfirmNamedAsync(); else if (_input is null && !_uncertain && !_profileDirty) ClearFocus(); };
         _canvas.LostMouseCapture += (_, _) => _panStart = null;
         Loaded += async (_, _) => { try { await ReloadAsync(); if (_lineages is not null) await ReloadLineagesAsync(); } finally { _ready.TrySetResult(); } };
         Closing += OnClosing;
@@ -280,7 +283,7 @@ public sealed partial class V1FirstRootWindow : Window
     }
     private async Task ConfirmNamedAsync()
     {
-        if (_input is null || _saving || _uncertain) return;
+        if (_input is null || _saving || _uncertain || _expansionBusy || _pendingExpansion is not null) return;
         var name = _input.Text.Trim();
         if (name.Length == 0) { _status.Text = "请输入姓名后保存，或按 Esc 取消。"; _input.Focus(); return; }
         int generation = 0;
@@ -456,6 +459,7 @@ public sealed partial class V1FirstRootWindow : Window
         var result = await _app.ReadAsync(_genealogy, _lineage);
         var children = _children is null ? Array.Empty<ChildNode>() : await _children.ReadAsync(_genealogy, _lineage);
         _rootNodes = result.Nodes; _childNodes = children;
+        await LoadExpansionAsync();
         _orderSnapshots.Clear(); _orderIssues.Clear();
         if (_childOrders is not null) foreach (var group in children.GroupBy(x => x.ParentPlacementId))
         {
@@ -470,6 +474,14 @@ public sealed partial class V1FirstRootWindow : Window
     }
     private void RenderCanvas(bool previewChild = false)
     {
+        var draftHost = _inputHost;
+        var focusedInput = _input?.IsKeyboardFocusWithin == true;
+        var focusedGeneration = _generationInput?.IsKeyboardFocusWithin == true;
+        var previousLeft = draftHost is null ? 20 : Canvas.GetLeft(draftHost);
+        var previousTop = draftHost is null ? 50 : Canvas.GetTop(draftHost);
+        if (draftHost is not null && _inputKind is InputKind.Child or InputKind.Sibling) previewChild = true;
+        try
+        {
         _canvas.Children.Clear(); _draftLocation = null;
         var previewParent = _inputKind == InputKind.Sibling ? _siblingDraft?.ParentPlacementId : _childNodes.FirstOrDefault(x => x.PlacementId == _placementId && x.PositionKind == ChildPositionKind.Tiao)?.TiaoSourcePlacementId ?? _placementId;
         var draftOrder = previewChild && previewParent is Guid parent
@@ -480,6 +492,10 @@ public sealed partial class V1FirstRootWindow : Window
         if (previewChild && previewParent is Guid parentPlace)
             entries.Add(new DisplayNode(_draftId, _draftId, parentPlace, "", draftOrder, _draftId, null));
         var byPlace = entries.ToDictionary(x => x.Placement);
+        var topology = new V1PlacementProjection(entries.Select(x => (x.Placement, x.Parent)));
+        var visible = topology.Visible(_expansionSnapshot?.Collapsed ?? new HashSet<Guid>());
+        var highlighted = _placementId is Guid selected && byPlace.ContainsKey(selected)
+            ? topology.PathEdges(selected) : new HashSet<Guid>();
         var generation = new Dictionary<Guid, int>();
         int GetGeneration(DisplayNode item, HashSet<Guid> seen)
         {
@@ -494,22 +510,28 @@ public sealed partial class V1FirstRootWindow : Window
         _headerFirstGeneration = entries.Count == 0 ? null : firstGeneration;
         _headerLastGeneration = entries.Count == 0 ? null : entries.Max(x => GetGeneration(x, new()));
         UpdateGenerationHeader();
-        var people = entries.Select(x => new HorizontalLayoutPerson(x.Placement, GetGeneration(x, new()) - firstGeneration, x.Order, 110, 34,
+        var people = entries.Where(x => visible.Contains(x.Placement)).Select(x => new HorizontalLayoutPerson(x.Placement, GetGeneration(x, new()) - firstGeneration, x.Order, 110, 34,
             x.Placement == _placementId ? _visibleSpouses.Count * 38 : 0)).ToArray();
-        var edges = entries.Where(x => x.Parent is Guid p && GetGeneration(x, new()) > GetGeneration(byPlace[p], new())).Select(x => new HorizontalLayoutRelationship(x.Relationship!.Value, x.Parent!.Value, x.Placement)).ToArray();
-        var layout = HorizontalLineageLayout.Calculate(people, edges, entries.Select(x => x.Placement).ToHashSet(), allowSkippedGenerations: true);
-        foreach (var edge in layout.Edges)
+        var edges = entries.Where(x => visible.Contains(x.Placement) && x.Parent is Guid p && visible.Contains(p) && GetGeneration(x, new()) > GetGeneration(byPlace[p], new())).Select(x => new HorizontalLayoutRelationship(x.Relationship!.Value, x.Parent!.Value, x.Placement)).ToArray();
+        var layout = HorizontalLineageLayout.Calculate(people, edges, visible, allowSkippedGenerations: true);
+        foreach (var edge in layout.Edges.OrderBy(x => highlighted.Contains(x.ChildId)))
         {
-            var line = new Polyline { Stroke = Brushes.Gray, StrokeThickness = 1.3, IsHitTestVisible = false };
+            var isHighlighted = highlighted.Contains(edge.ChildId);
+            var line = new Polyline { Stroke = isHighlighted ? Brushes.DodgerBlue : Brushes.Gray, StrokeThickness = isHighlighted ? 2.6 : 1.3, IsHitTestVisible = false };
+            line.Tag = edge.ChildId;
+            Panel.SetZIndex(line, isHighlighted ? 1 : 0);
             foreach (var point in edge.Points) line.Points.Add(new Point(point.X + 20, point.Y + 50));
             _canvas.Children.Add(line);
         }
         var layoutByPlace = layout.Nodes.ToDictionary(x => x.PersonId);
-        foreach (var item in entries.Where(x => x.Parent is Guid p && GetGeneration(x, new()) <= GetGeneration(byPlace[p], new())))
+        foreach (var item in entries.Where(x => visible.Contains(x.Placement) && x.Parent is Guid p && visible.Contains(p) && GetGeneration(x, new()) <= GetGeneration(byPlace[p], new())).OrderBy(x => highlighted.Contains(x.Placement)))
         {
             var parentNode = layoutByPlace[item.Parent!.Value]; var childNode = layoutByPlace[item.Placement];
             var left = Math.Max(2, Math.Min(parentNode.X, childNode.X) + 5);
-            var line = new Polyline { Stroke = Brushes.Gray, StrokeThickness = 1.3, IsHitTestVisible = false };
+            var isHighlighted = highlighted.Contains(item.Placement);
+            var line = new Polyline { Stroke = isHighlighted ? Brushes.DodgerBlue : Brushes.Gray, StrokeThickness = isHighlighted ? 2.6 : 1.3, IsHitTestVisible = false };
+            line.Tag = item.Placement;
+            Panel.SetZIndex(line, isHighlighted ? 1 : 0);
             line.Points.Add(new Point(parentNode.X + 20, parentNode.Y + 50 + parentNode.Height / 2));
             line.Points.Add(new Point(left, parentNode.Y + 50 + parentNode.Height / 2));
             line.Points.Add(new Point(left, childNode.Y + 50 + childNode.Height / 2));
@@ -526,6 +548,32 @@ public sealed partial class V1FirstRootWindow : Window
             if (node.Original is ChildNode { PositionKind: ChildPositionKind.Tiao }) visibleName += "（祧）";
             var card = new Border { Width = item.Width, Height = item.Height, Background = node.Person == _personId && node.Placement == _placementId ? Brushes.DarkOrange : Brushes.WhiteSmoke, BorderBrush = node.Name.Length == 0 ? Brushes.SlateGray : Brushes.Transparent, BorderThickness = node.Name.Length == 0 ? new Thickness(1) : new Thickness(0), Padding = new Thickness(4), Child = new TextBlock { Text = visibleName, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }, Tag = node.Original };
             Canvas.SetLeft(card, item.X + 20); Canvas.SetTop(card, item.Y + 50); _canvas.Children.Add(card);
+            if (_expansionSnapshot is not null && entries.Any(x => x.Parent == node.Placement && x.Placement != _draftId))
+            {
+                var children = entries.Where(x => x.Parent == node.Placement && x.Placement != _draftId).ToArray();
+                var regular = children.Where(x => GetGeneration(x, new()) > GetGeneration(node, new())).ToArray();
+                double junctionX;
+                double startX;
+                if (regular.Length != 0)
+                {
+                    startX = item.X + 20 + item.Width;
+                    var firstChildX = regular.Min(x => (GetGeneration(x, new()) - firstGeneration) * (item.Width + HorizontalLineageLayout.ColumnGap) + 20);
+                    junctionX = startX + (firstChildX - startX) / 2;
+                }
+                else
+                {
+                    startX = item.X + 20;
+                    var childX = children.Min(x => (GetGeneration(x, new()) - firstGeneration) * (item.Width + HorizontalLineageLayout.ColumnGap));
+                    junctionX = Math.Max(2, Math.Min(item.X, childX) + 5) + 20;
+                }
+                var junctionY = item.Y + 50 + item.Height / 2;
+                if (_expansionSnapshot.Collapsed.Contains(node.Placement))
+                    _canvas.Children.Add(new Line { X1 = startX, X2 = junctionX, Y1 = junctionY, Y2 = junctionY, Stroke = Brushes.Gray, StrokeThickness = 1.3, IsHitTestVisible = false });
+                var fold = new Button { Content = _expansionSnapshot.Collapsed.Contains(node.Placement) ? "+" : "−", Width = 20, Height = 20, Padding = new Thickness(0), Focusable = false, ToolTip = _expansionSnapshot.Collapsed.Contains(node.Placement) ? "展开后代" : "折叠后代" };
+                fold.Tag = node.Placement;
+                Canvas.SetLeft(fold, junctionX - fold.Width / 2); Canvas.SetTop(fold, junctionY - fold.Height / 2); Panel.SetZIndex(fold, 2); _canvas.Children.Add(fold);
+                fold.Click += async (_, _) => { try { await ToggleExpansionAsync(node.Placement); } catch (Exception error) { _status.Text = $"展开操作失败：{error.Message}"; } };
+            }
             card.MouseLeftButtonDown += async (_, e) => { e.Handled = true; if (_input is not null || HasPending || _saving || _profileDirty || (_personId==node.Person && _placementId==node.Placement)) return; _personId = node.Person; _placementId = node.Placement; UpdateSelection(); await RefreshFamilyDetailsAsync(); RenderCanvas(); };
             if (node.Original is ChildNode orderChild && _childOrders is not null && _orderSnapshots.TryGetValue(orderChild.ParentPlacementId, out var orderSnapshot))
             {
@@ -548,7 +596,7 @@ public sealed partial class V1FirstRootWindow : Window
                 var special = node.Original is ChildNode { PositionKind: not ChildPositionKind.Ordinary };
                 var reference = node.Original is ChildNode { PositionKind: ChildPositionKind.BirthReference };
                 var detachedHeir = node.Original is RootNode && _childNodes.Any(x => x.PersonId == node.Person && x.PositionKind == ChildPositionKind.BirthReference);
-                var addChild = new MenuItem { Header = "添加子女", IsEnabled = !reference }; addChild.Click += (_, _) => BeginFamilyInput(InputKind.Child); menu.Items.Add(addChild);
+                var addChild = new MenuItem { Header = "添加子女", IsEnabled = !reference }; addChild.Click += async (_, _) => { try { await BeginChildInputAsync(); } catch (Exception error) { _status.Text = $"无法打开子女草稿：{error.Message}"; } }; menu.Items.Add(addChild);
                 var addSibling = new MenuItem { Header = "添加兄弟姐妹", IsEnabled = node.Parent is not null && !special }; addSibling.Click += (_, _) => BeginSiblingInput(); menu.Items.Add(addSibling);
                 var addSpouse = new MenuItem { Header = "添加配偶", IsEnabled = !reference && node.Original is not ChildNode { PositionKind: ChildPositionKind.Tiao } }; addSpouse.Click += (_, _) => BeginFamilyInput(InputKind.Spouse); menu.Items.Add(addSpouse);
                 if (_succession is not null && node.Original is ChildNode { PositionKind: ChildPositionKind.Ordinary } source)
@@ -632,7 +680,29 @@ public sealed partial class V1FirstRootWindow : Window
         }
         _contentWidth = Math.Max(650, layout.Nodes.Select(n => n.X + n.Width + 100).DefaultIfEmpty(0).Max());
         _contentHeight = Math.Max(360, layout.Nodes.Select(n => n.Y + n.Height + (n.PersonId == _placementId ? _visibleSpouses.Count * 38 : 0) + 100).DefaultIfEmpty(0).Max());
+        if (draftHost is not null)
+        {
+            var selectedLayout = layout.Nodes.FirstOrDefault(n => n.PersonId == _placementId);
+            var left = _draftLocation?.X ?? (_inputKind == InputKind.Spouse && selectedLayout is not null ? selectedLayout.X + 20 : previousLeft);
+            var top = _draftLocation?.Y ?? (_inputKind == InputKind.Spouse && selectedLayout is not null ? selectedLayout.Y + 92 + _visibleSpouses.Count * 38 : previousTop);
+            Canvas.SetLeft(draftHost, left); Canvas.SetTop(draftHost, top); _canvas.Children.Add(draftHost);
+            if (_generationLabel is not null) { Canvas.SetLeft(_generationLabel, left); Canvas.SetTop(_generationLabel, top + 35); _canvas.Children.Add(_generationLabel); }
+            if (_generationInput is not null) { Canvas.SetLeft(_generationInput, left + 36); Canvas.SetTop(_generationInput, top + 35); _canvas.Children.Add(_generationInput); }
+            if (focusedInput) _input?.Focus(); else if (focusedGeneration) _generationInput?.Focus();
+        }
         FillCanvasViewport();
+        }
+        finally
+        {
+            // A failed layout must not strand the live editor outside the visual tree.
+            if (draftHost is not null && !_canvas.Children.Contains(draftHost))
+            {
+                Canvas.SetLeft(draftHost, previousLeft); Canvas.SetTop(draftHost, previousTop); _canvas.Children.Add(draftHost);
+                if (_generationLabel is not null && !_canvas.Children.Contains(_generationLabel)) _canvas.Children.Add(_generationLabel);
+                if (_generationInput is not null && !_canvas.Children.Contains(_generationInput)) _canvas.Children.Add(_generationInput);
+                if (focusedInput) _input?.Focus(); else if (focusedGeneration) _generationInput?.Focus();
+            }
+        }
     }
     private sealed record DisplayNode(Guid Person, Guid Placement, Guid? Parent, string Name, int Order, Guid? Relationship, object? Original, int? Generation = null);
     private sealed record AttachTarget(Guid PersonId, Guid PlacementId, string Label);
@@ -1114,7 +1184,7 @@ public sealed partial class V1FirstRootWindow : Window
     }
     private void Select(RootNode node) { _personId = node.PersonId; _placementId = node.PlacementId; _details.Text = $"姓名：{(node.Name.Length == 0 ? "（未填写姓名）" : node.Name)}"; foreach (var card in _canvas.Children.OfType<Border>()) if (card.Tag is RootNode value) card.Background = value.PersonId == _personId && value.PlacementId == _placementId ? Brushes.DarkOrange : Brushes.WhiteSmoke; }
     private void ClearFocus() { _detailsVersion++; _personId = null; _placementId = null; _selectedSex = null; _visibleSpouses = Array.Empty<SpouseNode>(); _details.Text = "未选中人物"; _familyDetails.Children.Clear(); RenderCanvas(); UpdateButtons(); }
-    private void CancelInput() { if (_input is null) return; if (_inputHost is not null) _canvas.Children.Remove(_inputHost); if (_generationInput is not null) _canvas.Children.Remove(_generationInput); if (_generationLabel is not null) _canvas.Children.Remove(_generationLabel); _generationInput = null; _generationLabel = null; _inputHost = null; _input = null; _siblingDraft = null; _rebindChild.Visibility = Visibility.Collapsed; RenderCanvas(); _status.Text = "已取消输入，未创建人物。"; }
+    private void CancelInput() { if (_input is null || _expansionBusy || _pendingExpansion is not null) return; if (_inputHost is not null) _canvas.Children.Remove(_inputHost); if (_generationInput is not null) _canvas.Children.Remove(_generationInput); if (_generationLabel is not null) _canvas.Children.Remove(_generationLabel); _generationInput = null; _generationLabel = null; _inputHost = null; _input = null; _siblingDraft = null; _rebindChild.Visibility = Visibility.Collapsed; RenderCanvas(); _status.Text = "已取消输入，未创建人物。"; }
     private void UpdateButtons() { _create.IsEnabled = _loadedOk && !_saving && !_hasRoot && !HasPending; _reload.IsEnabled = !_saving && !HasPending && !_profileDirty; var ready = _loadedOk && !_saving && !HasPending && !_profileDirty && _input is null && _personId is not null && _placementId is not null; var selected = _childNodes.FirstOrDefault(x => x.PersonId == _personId && x.PlacementId == _placementId); var canAdd = ready && (_profiles is null || _selectedSex == PersonSex.Male) && selected?.PositionKind != ChildPositionKind.BirthReference; _addChild.IsEnabled = canAdd && _children is not null; _addSibling.IsEnabled = ready && _children is not null && selected is { PositionKind: ChildPositionKind.Ordinary }; _addSpouse.IsEnabled = canAdd && _spouses is not null && selected?.PositionKind != ChildPositionKind.Tiao; _retry.Visibility = _uncertain || _branchUnknown || _successionUnknown || _pendingChildOrder is not null || _pendingTiao is not null || _pendingTiaoMothers is not null ? Visibility.Visible : Visibility.Collapsed; _retry.IsEnabled = !_saving; _abandonOrder.Visibility = _pendingChildOrder is not null && !_childOrderUnknown || (_pendingTiao is not null || _pendingTiaoMothers is not null) && !_tiaoUnknown ? Visibility.Visible : Visibility.Collapsed; _abandonOrder.Content = _pendingTiao is not null || _pendingTiaoMothers is not null ? "放弃承祧操作" : "放弃排行调整"; _abandonOrder.IsEnabled=!_saving; }
     internal bool CanCloseForOwner() { if (!_saving && !HasPending && _input is null && !_profileDirty) return true; _status.Text = _uncertain || _childOrderUnknown || _branchUnknown || _successionUnknown || _tiaoUnknown ? "保存结果尚未确认，请重试以保留输入。" : "请先完成或取消当前输入。"; return false; }
     private void OnClosing(object? sender, CancelEventArgs e) { if (!CanCloseForOwner()) e.Cancel = true; }
@@ -1171,6 +1241,9 @@ public sealed partial class V1FirstRootWindow : Window
     internal bool CanRebindChildForTest => _rebindChild.Visibility == Visibility.Visible;
     internal void BeginRootParentEditForTest() => _familyDetails.Children.OfType<Button>().Single(x => Equals(x.Content, "修改生父母")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     internal TextBox? RootFatherInputForTest => _rootFatherInput;
+    internal void RedrawForTest() => RenderCanvas();
+    internal bool DraftAttachedForTest => _inputHost is not null && _canvas.Children.Contains(_inputHost);
+    internal bool DraftFocusedForTest => _input?.IsKeyboardFocused == true;
     internal TextBox? RootMotherInputForTest => _rootMotherInput;
     internal void ClearFocusForTest() => ClearFocus();
     internal void BeginSpouseForTest() => BeginFamilyInput(InputKind.Spouse);
