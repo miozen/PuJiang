@@ -9,12 +9,228 @@ using PuJiang.V1.Persistence;
 using Xunit;
 using ZupuPaiBan.Data;
 using ZupuPaiBan.Views;
+using ZupuPaiBan.Services;
 
 namespace PuJiang.Tests;
 
 [Collection("ProcessWorkerExclusive")]
 public sealed class V1FirstRootWindowTests
 {
+    [Fact, Trait("Category", "UI")]
+    public async Task Tiny_viewport_keeps_selected_card_center_visible_after_reload()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db));
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, sample.LineageId, RootNameMode.Named, "虚构始祖", 1));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, sample.GenealogyId, sample.LineageId, "虚构"); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SelectForTest(root.PersonId, root.PlacementId);
+                w.ScrollForTest.Width = 60; w.ScrollForTest.Height = 30; w.SetViewportForTest(2.5, 0); w.UpdateLayout();
+                await w.ReloadForTest(); w.UpdateLayout();
+                var card = w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x => x.Tag is RootNode n && n.PlacementId == root.PlacementId);
+                var center = card.TranslatePoint(new Point(card.ActualWidth / 2, card.ActualHeight / 2), w.ScrollForTest);
+                Assert.Equal(root.PlacementId, w.FocusForTest.Placement);
+                Assert.InRange(center.X, -1, w.ScrollForTest.ViewportWidth + 1);
+                Assert.InRange(center.Y, -1, w.ScrollForTest.ViewportHeight + 1);
+            }
+            finally { w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Heir_placement_remains_selected_and_visible_after_reload_at_scroll_boundary()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database; var g = sample.GenealogyId; var l = sample.LineageId;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var children = new ChildApplication(new IsolatedChildStore(db));
+        var father = await roots.ExecuteAsync(new(Guid.NewGuid(), g, l, RootNameMode.Named, "虚构生父", 1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(), g, l, father.PersonId, father.PlacementId, RootNameMode.Named, "虚构嗣子", 0, 2, 1));
+        var target = Guid.NewGuid(); var targetPlace = Guid.NewGuid();
+        await using (var c = db.OpenContext()) { var person = new Person(target, l, "虚构嗣父", PersonSex.Male); person.SetGeneration(1); c.People.Add(person); c.Placements.Add(new Placement(targetPlace, l, target)); await c.SaveChangesAsync(); }
+        var succession = new SuccessionApplication(new IsolatedSuccessionStore(db));
+        var preview = await succession.PreviewAsync(g, l, child.PersonId, child.PlacementId, targetPlace);
+        var heir = await succession.CreateAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, targetPlace, preview.Evidence));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, g, l, "虚构", children, succession: succession); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SelectForTest(child.PersonId, heir.HeirPlacementId);
+                w.SetViewportForTest(2.5, double.MaxValue); w.UpdateLayout(); await w.ReloadForTest(); w.UpdateLayout();
+                Assert.Equal((child.PersonId, heir.HeirPlacementId), w.FocusForTest);
+                var card = w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x => x.Tag is ChildNode n && n.PlacementId == heir.HeirPlacementId);
+                var point = card.TranslatePoint(new Point(0, 0), w.ScrollForTest);
+                Assert.True(point.X + card.ActualWidth * 2.5 > 0 && point.X < w.ScrollForTest.ViewportWidth);
+                Assert.True(point.Y + card.ActualHeight * 2.5 > 0 && point.Y < w.ScrollForTest.ViewportHeight);
+            }
+            finally { w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Workbench_and_main_exit_refuse_unconfirmed_viewport_and_allow_retry()
+    {
+        await using var legacy = new TestDatabase(); await legacy.MigrateAsync();
+        var sample = await IsolatedSample.CreateAsync(); using var isolatedDb = sample.Database;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(isolatedDb));
+        await roots.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, sample.LineageId, RootNameMode.Named, "虚构首节点", 1));
+        var options = new DbContextOptionsBuilder<ZupuDbContext>().UseSqlite($"Data Source={legacy.DatabasePath};Pooling=False").Options;
+        await RunSta(async () =>
+        {
+            var coordinator = new TargetContextCoordinator(options);
+            var main = new ZupuPaiBan.MainWindow(coordinator, legacy.BackupDirectory); main.Show();
+            var workbench = new WorkbenchProfileWindow(coordinator) { Owner = main, IsolatedSampleProvider = () => Task.FromResult(sample) }; workbench.Show();
+            await workbench.InitializeForTest(); await workbench.OpenV1SampleForTest();
+            var child = Assert.Single(workbench.OwnedWindows.OfType<V1FirstRootWindow>()); await child.ReadyForTest;
+            try
+            {
+                await using (var c = isolatedDb.OpenContext()) await c.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailOwnerViewport BEFORE INSERT ON ViewportReceipts BEGIN SELECT RAISE(ABORT, 'injected'); END");
+                child.SetViewportForTest(1.4, 0); child.CaptureViewportForTest(); child.ViewportRetryForTest = _ => false;
+                Assert.False(await workbench.PrepareForOwnerExitAsync()); Assert.True(child.IsEnabled);
+                Assert.False(await main.PrepareForExitAsync()); Assert.True(child.IsEnabled); Assert.True(child.IsVisible);
+                await using (var c = isolatedDb.OpenContext()) await c.Database.ExecuteSqlRawAsync("DROP TRIGGER FailOwnerViewport");
+                child.ViewportRetryForTest = _ => true;
+                Assert.True(await main.PrepareForExitAsync());
+                Assert.Equal(1.4, (await new IsolatedViewportStore(isolatedDb).ReadAsync(sample.GenealogyId, sample.LineageId, "horizontal"))!.Scale, 3);
+            }
+            finally { child.ViewportRetryForTest = _ => true; main.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Unknown_viewport_blocks_direct_close_until_receipt_verified()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var store = new IsolatedViewportStore(db);
+        await roots.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, sample.LineageId, RootNameMode.Named, "虚构首节点", 1));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, sample.GenealogyId, sample.LineageId, "虚构", viewport: store); w.Show(); await w.ReadyForTest;
+            var closed = new TaskCompletionSource(); w.Closed += (_, _) => closed.TrySetResult();
+            try
+            {
+                w.SetViewportForTest(1.3, 0); w.CaptureViewportForTest();
+                store.AfterCommitForTest = () => { store.AfterCommitForTest = null; throw new IOException("响应丢失"); };
+                store.BeforeReceiptForTest = () => throw new IOException("暂不能核实");
+                w.ViewportRetryForTest = _ => false; w.Close();
+                for (var i = 0; i < 100 && !w.IsEnabled; i++) await Task.Delay(10);
+                Assert.False(closed.Task.IsCompleted); Assert.True(w.IsEnabled);
+                store.BeforeReceiptForTest = null; w.Close();
+                await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(1.3, (await store.ReadAsync(sample.GenealogyId, sample.LineageId, "horizontal"))!.Scale, 3);
+            }
+            finally { store.AfterCommitForTest = null; store.BeforeReceiptForTest = null; if (!closed.Task.IsCompleted) { w.ViewportRetryForTest = _ => true; w.Close(); await closed.Task.WaitAsync(TimeSpan.FromSeconds(10)); } }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Reload_keeps_selected_card_two_dimensional_anchor_when_space_allows()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var children = new ChildApplication(new IsolatedChildStore(db));
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, sample.LineageId, RootNameMode.Named, "虚构首节点", 1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, sample.LineageId, root.PersonId, root.PlacementId, RootNameMode.Named, "虚构后代", Generation: 2, ExpectedParentGeneration: 1));
+        await using (var c = db.OpenContext()) { (await c.People.SingleAsync(x => x.Id == child.PersonId)).SetGeneration(8); await c.SaveChangesAsync(); }
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, sample.GenealogyId, sample.LineageId, "虚构", children); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SelectForTest(child.PersonId, child.PlacementId);
+                var selected = w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x => x.Tag is ChildNode n && n.PlacementId == child.PlacementId);
+                w.SetViewportForTest(1.5, System.Windows.Controls.Canvas.GetLeft(selected) * 1.5 - 80); w.UpdateLayout();
+                Point Position() => w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x => x.Tag is ChildNode n && n.PlacementId == child.PlacementId).TranslatePoint(new Point(0, 0), w.ScrollForTest);
+                var before = Position(); await w.ReloadForTest(); w.UpdateLayout(); var after = Position();
+                Assert.Equal(child.PlacementId, w.FocusForTest.Placement);
+                Assert.InRange(Math.Abs(after.X - before.X), 0, 1); Assert.InRange(Math.Abs(after.Y - before.Y), 0, 1);
+            }
+            finally { w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Failed_viewport_save_blocks_switch_and_close_until_retry_succeeds()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db));
+        var lines = new LineageApplication(new IsolatedLineageStore(db));
+        var store = new IsolatedViewportStore(db);
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, sample.LineageId, RootNameMode.Named, "虚构首节点", 1));
+        var other = await lines.CreateAsync(new(Guid.NewGuid(), sample.GenealogyId, "虚构另一谱", "家谱", "虚构地区", "虚构主题", "", ""));
+        await using (var c = db.OpenContext()) await c.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailViewportUI BEFORE INSERT ON ViewportReceipts BEGIN SELECT RAISE(ABORT, 'injected'); END");
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, sample.GenealogyId, sample.LineageId, "虚构", lineages: lines, viewport: store);
+            w.Show(); await w.ReadyForTest;
+            try
+            {
+                await w.SelectForTest(root.PersonId, root.PlacementId);
+                w.SetViewportForTest(1.4, 0); w.CaptureViewportForTest();
+                var prompts = 0; w.ViewportRetryForTest = _ => { prompts++; return false; };
+                await w.SwitchLineageForTest(other);
+                Assert.False(w.HomeVisibleForTest); Assert.Equal(root.PlacementId, w.FocusForTest.Placement);
+                Assert.False(await w.PrepareViewportForOwnerExitAsync()); Assert.Equal(2, prompts);
+                await using (var c = db.OpenContext()) await c.Database.ExecuteSqlRawAsync("DROP TRIGGER FailViewportUI");
+                Assert.True(await w.PrepareViewportForOwnerExitAsync());
+                Assert.Equal(1.4, (await store.ReadAsync(sample.GenealogyId, sample.LineageId, "horizontal"))!.Scale, 3);
+            }
+            finally { await using (var c = db.OpenContext()) await c.Database.ExecuteSqlRawAsync("DROP TRIGGER IF EXISTS FailViewportUI"); w.ViewportRetryForTest = _ => true; await w.PrepareViewportForOwnerExitAsync(); w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Viewport_unknown_keeps_window_and_retries_latest_value()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database;
+        var store = new IsolatedViewportStore(db); var roots = new FirstRootApplication(new IsolatedFirstRootStore(db));
+        await roots.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, sample.LineageId, RootNameMode.Named, "虚构首节点", 1));
+        await RunSta(async () =>
+        {
+            var window = new V1FirstRootWindow(roots, sample.GenealogyId, sample.LineageId, "虚构", viewport: store);
+            window.Show(); await window.ReadyForTest;
+            try
+            {
+                window.SetViewportForTest(1.3, 0); window.CaptureViewportForTest();
+                store.AfterCommitForTest = () => { store.AfterCommitForTest = null; throw new IOException("响应丢失"); };
+                store.BeforeReceiptForTest = () => throw new IOException("核实失败");
+                Assert.Equal(ViewportSaveResult.Unknown, await window.FlushViewportForTest());
+                Assert.Contains("尚未确认", window.StatusForTest);
+                window.SetViewportForTest(1.6, 0); window.CaptureViewportForTest();
+                store.BeforeReceiptForTest = null;
+                Assert.Equal(ViewportSaveResult.Saved, await window.FlushViewportForTest());
+                Assert.Equal(1.6, (await store.ReadAsync(sample.GenealogyId, sample.LineageId, "horizontal"))!.Scale, 3);
+            }
+            finally { store.AfterCommitForTest = null; store.BeforeReceiptForTest = null; await window.PrepareViewportForOwnerExitAsync(); window.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Viewport_is_saved_on_exit_and_restored_in_new_window()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database;
+        var store = new IsolatedViewportStore(db);
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db));
+        var children = new ChildApplication(new IsolatedChildStore(db));
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, sample.LineageId, RootNameMode.Named, "虚构首节点", 1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, sample.LineageId, root.PersonId, root.PlacementId, RootNameMode.Named, "虚构后代", Generation: 2, ExpectedParentGeneration: 1));
+        await using (var context = db.OpenContext()) { (await context.People.SingleAsync(x => x.Id == child.PersonId)).SetGeneration(15); await context.SaveChangesAsync(); }
+        await RunSta(async () =>
+        {
+            var first = new V1FirstRootWindow(roots, sample.GenealogyId, sample.LineageId, "虚构", children, viewport: store);
+            first.Show(); await first.ReadyForTest;
+            first.SetViewportForTest(1.5, 174); first.CaptureViewportForTest();
+            Assert.True(await first.PrepareViewportForOwnerExitAsync()); first.Close();
+            var second = new V1FirstRootWindow(roots, sample.GenealogyId, sample.LineageId, "虚构", children, viewport: store);
+            second.Show(); await second.ReadyForTest;
+            Assert.Equal(1.5, second.ViewportScaleForTest, 3);
+            Assert.Equal(174, second.ScrollForTest.HorizontalOffset, 1);
+            Assert.True(await second.PrepareViewportForOwnerExitAsync()); second.Close();
+        });
+        Assert.Equal(1.5, (await store.ReadAsync(sample.GenealogyId, sample.LineageId, "horizontal"))!.Scale, 3);
+    }
+
     [Fact, Trait("Category", "UI")]
     public async Task Tiao_menu_confirms_multimother_and_keeps_original_descendants()
     {

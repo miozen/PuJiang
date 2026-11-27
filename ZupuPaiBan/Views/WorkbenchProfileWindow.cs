@@ -306,7 +306,7 @@ public sealed class WorkbenchProfileWindow : Window
             var branches = new PuJiang.V1.Application.BranchApplication(new PuJiang.V1.Persistence.IsolatedBranchStore(_v1Sample.Database));
             var succession = new PuJiang.V1.Application.SuccessionApplication(new PuJiang.V1.Persistence.IsolatedSuccessionStore(_v1Sample.Database));
             var tiao = new PuJiang.V1.Application.TiaoApplication(new PuJiang.V1.Persistence.IsolatedTiaoStore(_v1Sample.Database));
-            new V1FirstRootWindow(app, _v1Sample.GenealogyId, _v1Sample.LineageId, _v1Sample.Surname, children, spouses, profiles, lineages, generations, childOrders, branches, succession, tiao, new PuJiang.V1.Application.SearchLocationApplication(new PuJiang.V1.Persistence.IsolatedSearchLocationStore(_v1Sample.Database)), new PuJiang.V1.Persistence.IsolatedExpansionStore(_v1Sample.Database)) { Owner = this }.Show();
+            new V1FirstRootWindow(app, _v1Sample.GenealogyId, _v1Sample.LineageId, _v1Sample.Surname, children, spouses, profiles, lineages, generations, childOrders, branches, succession, tiao, new PuJiang.V1.Application.SearchLocationApplication(new PuJiang.V1.Persistence.IsolatedSearchLocationStore(_v1Sample.Database)), new PuJiang.V1.Persistence.IsolatedExpansionStore(_v1Sample.Database), new PuJiang.V1.Persistence.IsolatedViewportStore(_v1Sample.Database)) { Owner = this }.Show();
         }
         catch (Exception error) { _status.Text = $"隔离样本无法打开：{error.Message}"; }
         finally { _v1Opening = false; }
@@ -1792,11 +1792,21 @@ public sealed class WorkbenchProfileWindow : Window
         catch (Exception ex) { _status.Text = $"保存失败：{ex.Message}"; }
         finally { IsEnabled = true; _busy = false; }
     }
+    private bool _ownerExitPreparing;
     internal async Task<bool> PrepareForOwnerExitAsync()
     {
+        if (_ownerExitPreparing) return false;
+        _ownerExitPreparing = true;
+        var children = OwnedWindows.OfType<V1FirstRootWindow>().ToArray();
+        foreach (var child in children) child.IsEnabled = false;
+        try { return await PrepareForOwnerExitCoreAsync(); }
+        finally { if (!_approvedClose) foreach (var child in children) child.IsEnabled = true; _ownerExitPreparing = false; }
+    }
+    private async Task<bool> PrepareForOwnerExitCoreAsync()
+    {
         if (_v1Opening) { _status.Text = "请等待隔离样本打开完成。"; return false; }
-        if (OwnedWindows.OfType<V1FirstRootWindow>().Any(window => !window.CanCloseForOwner()))
-        { _status.Text = "请先完成隔离样本中的输入。"; return false; }
+        foreach (var window in OwnedWindows.OfType<V1FirstRootWindow>())
+            if (!await window.PrepareViewportForOwnerExitAsync()) { _status.Text = "请先完成隔离样本中的输入或视口保存。"; return false; }
         if (BlockWhileInlineEditing()) return false;
         if (_approvedClose) return true;
         if (_busy) { _status.Text = "请等待当前操作结束后再关闭。"; return false; }

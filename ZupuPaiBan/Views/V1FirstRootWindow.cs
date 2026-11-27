@@ -103,14 +103,17 @@ public sealed partial class V1FirstRootWindow : Window
     private double _contentWidth = 650, _contentHeight = 360;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal V1FirstRootWindow(FirstRootApplication app, Guid genealogy, Guid lineage, string surname, ChildApplication? children = null, SpouseApplication? spouses = null, PersonProfileApplication? profiles = null, LineageApplication? lineages = null, GenerationApplication? generations = null, ChildOrderApplication? childOrders = null, BranchApplication? branches = null, SuccessionApplication? succession = null, TiaoApplication? tiao = null, SearchLocationApplication? search = null, IsolatedExpansionStore? expansion = null)
+    internal V1FirstRootWindow(FirstRootApplication app, Guid genealogy, Guid lineage, string surname, ChildApplication? children = null, SpouseApplication? spouses = null, PersonProfileApplication? profiles = null, LineageApplication? lineages = null, GenerationApplication? generations = null, ChildOrderApplication? childOrders = null, BranchApplication? branches = null, SuccessionApplication? succession = null, TiaoApplication? tiao = null, SearchLocationApplication? search = null, IsolatedExpansionStore? expansion = null, IsolatedViewportStore? viewport = null)
     {
         _app = app; _genealogy = genealogy; _lineage = lineage; _surname = surname;
         _children = children; _spouses = spouses; _profiles = profiles; _lineages = lineages; _generations = generations; _childOrders = childOrders; _branches = branches; _succession = succession; _tiao = tiao; _searchApp = search;
         _expansion = expansion;
+        _viewportStore = viewport;
         Title = "世系编修工作台 — V1 虚构隔离样本"; Width = 1100; Height = 720; MinWidth = 760; MinHeight = 480;
         var outer = new DockPanel(); DockPanel.SetDock(_status, Dock.Bottom); outer.Children.Add(_status);
         DockPanel.SetDock(_retryExpansion, Dock.Bottom); outer.Children.Add(_retryExpansion); _retryExpansion.Click += async (_, _) => await RetryExpansionAsync();
+        DockPanel.SetDock(_retryViewport, Dock.Bottom); outer.Children.Add(_retryViewport); _retryViewport.Click += async (_, _) => await FlushViewportAsync(true);
+        _viewportTimer.Tick += async (_, _) => await FlushViewportAsync();
         var grid = new Grid(); grid.ColumnDefinitions.Add(new() { Width = new GridLength(210) }); grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = new GridLength(300) });
         var left = new StackPanel { Margin = new Thickness(12) }; left.Children.Add(new TextBlock { Text = "谱系管理", FontSize = 17 }); left.Children.Add(new TextBlock { Text = "虚构修谱项目", Margin = new Thickness(0, 12, 0, 0) });
         if (_lineages is not null) { var addLineage = new Button { Content="新建谱系", Margin=new Thickness(0,8,0,0), Padding=new Thickness(6) }; left.Children.Add(addLineage); left.Children.Add(_lineageList); addLineage.Click += async (_,_) => await CreateLineageAsync(); _lineageList.SelectionChanged += async (_,_) => { if (!_navigation && _lineageList.SelectedItem is LineageSummary item && item.Id != _lineage) await SwitchLineageAsync(item.Id); }; }
@@ -122,7 +125,7 @@ public sealed partial class V1FirstRootWindow : Window
         DockPanel.SetDock(_generationHeader, Dock.Top); center.Children.Add(_generationHeader);
         _canvas.LayoutTransform = _scale; _scroll.Content = _canvas; center.Children.Add(_scroll); grid.Children.Add(center); Grid.SetColumn(_home, 1); grid.Children.Add(_home);
         _scroll.SizeChanged += (_, _) => FillCanvasViewport();
-        _scroll.ScrollChanged += (_, _) => { FillCanvasViewport(); UpdateGenerationHeader(); };
+        _scroll.ScrollChanged += (_, e) => { FillCanvasViewport(); UpdateGenerationHeader(); if (e.HorizontalChange != 0 || e.VerticalChange != 0) QueueViewportSave(); };
         _generationHeader.SizeChanged += (_, _) => UpdateGenerationHeader();
         var right = new StackPanel { Margin = new Thickness(12) }; right.Children.Add(new TextBlock { Text = "人物资料", FontSize = 17 }); right.Children.Add(_details); right.Children.Add(_familyDetails); Grid.SetColumn(right, 2); grid.Children.Add(right);
         outer.Children.Add(grid); Content = outer;
@@ -135,13 +138,13 @@ public sealed partial class V1FirstRootWindow : Window
         _abandonOrder.Click += async (_, _) => { if (_saving || _childOrderUnknown || _tiaoUnknown) return; _pendingChildOrder=null; _pendingTiao=null; _pendingTiaoMothers=null; UpdateButtons(); try { await ReloadCoreAsync(); _status.Text="已放弃未保存操作并重新读取。"; } catch(Exception error) { _status.Text=$"重新读取失败：{error.Message}"; } };
         _rebindChild.Click += async (_, _) => await RebindChildAsync();
         _canvas.MouseRightButtonDown += (_, e) => { if (e.OriginalSource != _canvas || _hasRoot || _saving || _pending is not null) return; e.Handled = true; var menu = new ContextMenu(); var item = new MenuItem { Header = "添加首节点" }; item.Click += (_, _) => BeginNamed(); menu.Items.Add(item); menu.PlacementTarget = _canvas; menu.IsOpen = true; };
-        _scroll.PreviewMouseWheel += (_, e) => { var point = e.GetPosition(_scroll); var old = _scale.ScaleX; var next = Math.Clamp(old * (e.Delta > 0 ? 1.15 : 1 / 1.15), 0.4, 2.5); var x = (_scroll.HorizontalOffset + point.X) / old; var y = (_scroll.VerticalOffset + point.Y) / old; _scale.ScaleX = _scale.ScaleY = next; _scroll.UpdateLayout(); _scroll.ScrollToHorizontalOffset(x * next - point.X); _scroll.ScrollToVerticalOffset(y * next - point.Y); UpdateGenerationHeader(); e.Handled = true; };
+        _scroll.PreviewMouseWheel += (_, e) => { var point = e.GetPosition(_scroll); var old = _scale.ScaleX; var next = Math.Clamp(old * (e.Delta > 0 ? 1.15 : 1 / 1.15), 0.4, 2.5); var x = (_scroll.HorizontalOffset + point.X) / old; var y = (_scroll.VerticalOffset + point.Y) / old; _scale.ScaleX = _scale.ScaleY = next; _scroll.UpdateLayout(); _scroll.ScrollToHorizontalOffset(x * next - point.X); _scroll.ScrollToVerticalOffset(y * next - point.Y); UpdateGenerationHeader(); QueueViewportSave(); e.Handled = true; };
         _canvas.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource != _canvas || _saving) return; _panStart = e.GetPosition(_scroll); _panOffset = new(_scroll.HorizontalOffset, _scroll.VerticalOffset); _dragged = false; _canvas.CaptureMouse(); e.Handled = true; };
         _canvas.MouseMove += (_, e) => { if (_panStart is not Point start || e.LeftButton != MouseButtonState.Pressed) return; var delta = e.GetPosition(_scroll) - start; if (Math.Abs(delta.X) >= SystemParameters.MinimumHorizontalDragDistance || Math.Abs(delta.Y) >= SystemParameters.MinimumVerticalDragDistance) _dragged = true; if (_dragged) { _scroll.ScrollToHorizontalOffset(_panOffset.X - delta.X); _scroll.ScrollToVerticalOffset(_panOffset.Y - delta.Y); } };
         _canvas.MouseLeftButtonUp += async (_, e) => { if (_panStart is null) return; _panStart = null; _canvas.ReleaseMouseCapture(); e.Handled = true; if (_dragged || _expansionBusy || _pendingExpansion is not null) return; if (_input is not null && !_uncertain) await ConfirmNamedAsync(); else if (_input is null && !_uncertain && !_profileDirty) ClearFocus(); };
         _canvas.LostMouseCapture += (_, _) => _panStart = null;
-        Loaded += async (_, _) => { try { await ReloadAsync(); if (_lineages is not null) await ReloadLineagesAsync(); } finally { _ready.TrySetResult(); } };
-        Closing += OnClosing;
+        Loaded += async (_, _) => { try { await ReloadAsync(); await InitializeViewportAsync(); if (_lineages is not null) await ReloadLineagesAsync(); } finally { _ready.TrySetResult(); } };
+        Closing += OnViewportClosing;
     }
 
     private async Task ReloadLineagesAsync()
@@ -160,6 +163,7 @@ public sealed partial class V1FirstRootWindow : Window
             if (_input is not null) await ConfirmNamedAsync();
             if (_input is not null || _profileDirty || HasPending || _saving) { _status.Text="请完成当前输入并保存后再切换。"; return false; }
         }
+        if (!await ConfirmViewportDepartureAsync()) return false;
         return true;
     }
     private async Task CreateLineageAsync()
@@ -167,7 +171,7 @@ public sealed partial class V1FirstRootWindow : Window
         if (_lineages is null || _navigation || !await PrepareNavigationAsync()) return;
         var dialog=new V1LineageCreateDialog(_lineages,_genealogy,_surname) { Owner=this }; if (dialog.ShowDialog()!=true || dialog.Command is null) return;
         var previous=_lineage;
-        try { _navigation=true; _lineage=dialog.CreatedId; InvalidateSearch(); ClearFocus(); await ReloadCoreAsync(); _home.Visibility=Visibility.Collapsed; if(_canvasPanel is not null)_canvasPanel.Visibility=Visibility.Visible; _navigation=false; await ReloadLineagesAsync(); await PromptRootAsync(); }
+        try { _navigation=true; _lineage=dialog.CreatedId; _viewportTimer.Stop(); _viewportCoordinator=null; InvalidateSearch(); ClearFocus(); await ReloadCoreAsync(); _home.Visibility=Visibility.Collapsed; if(_canvasPanel is not null)_canvasPanel.Visibility=Visibility.Visible; await InitializeViewportAsync(); _navigation=false; await ReloadLineagesAsync(); await PromptRootAsync(); }
         catch(Exception error) { _lineage=previous; try { await ReloadCoreAsync(); await ReloadLineagesAsync(); } catch { _loadedOk=false; UpdateButtons(); } _status.Text=$"谱系已创建，但读取失败：{error.Message}。请重新选择。"; }
         finally { _navigation=false; }
     }
@@ -175,7 +179,7 @@ public sealed partial class V1FirstRootWindow : Window
     {
         if (_lineages is null || _navigation) return;
         _navigation=true; _lineageList.IsEnabled=false;
-        try { if (!await PrepareNavigationAsync()) return; var home=await _lineages.ReadHomeAsync(_genealogy,target); _lineage=target; InvalidateSearch(); ClearFocus(); _rootNodes=Array.Empty<RootNode>(); _childNodes=Array.Empty<ChildNode>(); _loadedOk=false; ShowLineageHome(home); }
+        try { if (!await PrepareNavigationAsync()) return; var home=await _lineages.ReadHomeAsync(_genealogy,target); _lineage=target; _viewportTimer.Stop(); _viewportCoordinator=null; InvalidateSearch(); ClearFocus(); _rootNodes=Array.Empty<RootNode>(); _childNodes=Array.Empty<ChildNode>(); _loadedOk=false; ShowLineageHome(home); }
         catch(Exception error) { _status.Text=$"切换失败：{error.Message}"; }
         finally { _navigation=false; _lineageList.IsEnabled=true; await ReloadLineagesAsync(); }
     }
@@ -211,7 +215,7 @@ public sealed partial class V1FirstRootWindow : Window
     }
     private async Task EnterCanvasAsync(RootNode? root)
     {
-        try { await ReloadCoreAsync(); _home.Visibility=Visibility.Collapsed; if(_canvasPanel is not null)_canvasPanel.Visibility=Visibility.Visible; if(root is not null) { _personId=root.PersonId; _placementId=root.PlacementId; UpdateSelection(); await RefreshFamilyDetailsAsync(); RenderCanvas(); } else if(!_hasRoot) await PromptRootAsync(); }
+        try { await ReloadCoreAsync(); _home.Visibility=Visibility.Collapsed; if(_canvasPanel is not null)_canvasPanel.Visibility=Visibility.Visible; await InitializeViewportAsync(); if(root is not null) { _personId=root.PersonId; _placementId=root.PlacementId; UpdateSelection(); await RefreshFamilyDetailsAsync(); RenderCanvas(); } else if(!_hasRoot) await PromptRootAsync(); }
         catch(Exception error) { _status.Text=$"画布读取失败：{error.Message}"; }
     }
     private async Task PromptRootAsync()
@@ -450,12 +454,14 @@ public sealed partial class V1FirstRootWindow : Window
         if (_saving || HasPending || _input is not null || _profileDirty) { _status.Text = "请先完成当前输入。"; return; }
         InvalidateSearch();
         _saving = true; UpdateButtons();
-        try { await ReloadCoreAsync(); _status.Text = "已读取隔离样本。"; }
+        try { await ReloadCoreAsync(); _status.Text = _focusLostOnReload ? "原选中位置已失效，已清除选中。" : "已读取隔离样本。"; }
         catch (Exception error) { _status.Text = $"读取失败：{error.Message}"; }
         finally { _saving = false; UpdateButtons(); }
     }
     private async Task ReloadCoreAsync()
     {
+        var anchor = CaptureViewportAnchor();
+        _focusLostOnReload = false;
         var result = await _app.ReadAsync(_genealogy, _lineage);
         var children = _children is null ? Array.Empty<ChildNode>() : await _children.ReadAsync(_genealogy, _lineage);
         _rootNodes = result.Nodes; _childNodes = children;
@@ -469,8 +475,8 @@ public sealed partial class V1FirstRootWindow : Window
         _hasRoot = _rootNodes.Count > 0; _loadedOk = true;
         if (_personId is Guid person && _placementId is Guid placement &&
             !_rootNodes.Any(n => n.PersonId == person && n.PlacementId == placement) &&
-            !_childNodes.Any(n => n.PersonId == person && n.PlacementId == placement)) ClearFocus();
-        UpdateSelection(); await RefreshFamilyDetailsAsync(); RenderCanvas();
+            !_childNodes.Any(n => n.PersonId == person && n.PlacementId == placement)) { _focusLostOnReload = true; ClearFocus(); }
+        UpdateSelection(); await RefreshFamilyDetailsAsync(); RenderCanvas(); RestoreViewportAnchor(anchor);
     }
     private void RenderCanvas(bool previewChild = false)
     {
@@ -1187,7 +1193,6 @@ public sealed partial class V1FirstRootWindow : Window
     private void CancelInput() { if (_input is null || _expansionBusy || _pendingExpansion is not null) return; if (_inputHost is not null) _canvas.Children.Remove(_inputHost); if (_generationInput is not null) _canvas.Children.Remove(_generationInput); if (_generationLabel is not null) _canvas.Children.Remove(_generationLabel); _generationInput = null; _generationLabel = null; _inputHost = null; _input = null; _siblingDraft = null; _rebindChild.Visibility = Visibility.Collapsed; RenderCanvas(); _status.Text = "已取消输入，未创建人物。"; }
     private void UpdateButtons() { _create.IsEnabled = _loadedOk && !_saving && !_hasRoot && !HasPending; _reload.IsEnabled = !_saving && !HasPending && !_profileDirty; var ready = _loadedOk && !_saving && !HasPending && !_profileDirty && _input is null && _personId is not null && _placementId is not null; var selected = _childNodes.FirstOrDefault(x => x.PersonId == _personId && x.PlacementId == _placementId); var canAdd = ready && (_profiles is null || _selectedSex == PersonSex.Male) && selected?.PositionKind != ChildPositionKind.BirthReference; _addChild.IsEnabled = canAdd && _children is not null; _addSibling.IsEnabled = ready && _children is not null && selected is { PositionKind: ChildPositionKind.Ordinary }; _addSpouse.IsEnabled = canAdd && _spouses is not null && selected?.PositionKind != ChildPositionKind.Tiao; _retry.Visibility = _uncertain || _branchUnknown || _successionUnknown || _pendingChildOrder is not null || _pendingTiao is not null || _pendingTiaoMothers is not null ? Visibility.Visible : Visibility.Collapsed; _retry.IsEnabled = !_saving; _abandonOrder.Visibility = _pendingChildOrder is not null && !_childOrderUnknown || (_pendingTiao is not null || _pendingTiaoMothers is not null) && !_tiaoUnknown ? Visibility.Visible : Visibility.Collapsed; _abandonOrder.Content = _pendingTiao is not null || _pendingTiaoMothers is not null ? "放弃承祧操作" : "放弃排行调整"; _abandonOrder.IsEnabled=!_saving; }
     internal bool CanCloseForOwner() { if (!_saving && !HasPending && _input is null && !_profileDirty) return true; _status.Text = _uncertain || _childOrderUnknown || _branchUnknown || _successionUnknown || _tiaoUnknown ? "保存结果尚未确认，请重试以保留输入。" : "请先完成或取消当前输入。"; return false; }
-    private void OnClosing(object? sender, CancelEventArgs e) { if (!CanCloseForOwner()) e.Cancel = true; }
 
     internal Task ReadyForTest => _ready.Task;
     internal Task SwitchLineageForTest(Guid id) => SwitchLineageAsync(id);

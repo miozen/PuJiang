@@ -40,6 +40,8 @@ internal static class V1AppReopenWorker
                         var sample = await ControlledFictionalSamples.OpenLatestOrCreateAsync();
                         var lineages = new LineageApplication(new IsolatedLineageStore(sample.Database));
                         var roots = new FirstRootApplication(new IsolatedFirstRootStore(sample.Database));
+                        if (phase != "create" && Math.Abs(window.ViewportScaleForTest - 1.4) > 0.001)
+                            throw new InvalidOperationException("应用重开后第一谱缩放未恢复。");
                         if (phase == "create")
                         {
                             window.BeginForTest(); window.SetGenerationForTest("1"); window.SetInputForTest("甲"); await window.ConfirmForTest();
@@ -58,6 +60,8 @@ internal static class V1AppReopenWorker
                         var secondRoots = await roots.ReadAsync(sample.GenealogyId, secondId);
                         if (secondRoots.Nodes.Single().Name != "冯乙") throw new InvalidOperationException("第二谱首节点异常。");
                         await window.EnterCanvasForTest(secondRoots.Nodes.Single());
+                        if (phase != "create" && Math.Abs(window.ViewportScaleForTest - 1.6) > 0.001)
+                            throw new InvalidOperationException("应用重开后第二谱缩放未恢复。");
                         if (window.FocusForTest.Person != secondRoots.Nodes.Single().PersonId) throw new InvalidOperationException("第二谱焦点异常。");
                         var secondChildNode = (await new ChildApplication(new IsolatedChildStore(sample.Database)).ReadAsync(sample.GenealogyId, secondId)).Single(x => x.Name == "冯虚构子");
                         if (phase == "create")
@@ -66,12 +70,18 @@ internal static class V1AppReopenWorker
                             await window.SearchForTest("虚构子");
                             await window.LocateSearchForTest(window.SearchResultsForTest.Single());
                             await window.ToggleExpansionForTest(secondChildNode.PlacementId);
+                            window.SetViewportForTest(1.6, 0); window.CaptureViewportForTest();
                         }
                         if (window.CollapsedForTest(secondRoots.Nodes.Single().PlacementId) || !window.CollapsedForTest(secondChildNode.PlacementId)) throw new InvalidOperationException("重开后自动展开或折叠状态未恢复。");
                         await window.SwitchLineageForTest(sample.LineageId);
                         if (!window.HomeTextForTest.Contains("人物总数：1")) throw new InvalidOperationException("第一谱首页异常。");
                         var firstRoots = await roots.ReadAsync(sample.GenealogyId, sample.LineageId);
                         if (firstRoots.Nodes.Single().Name != "冯甲") throw new InvalidOperationException("第一谱首节点异常。");
+                        if (phase == "create")
+                        {
+                            await window.EnterCanvasForTest(firstRoots.Nodes.Single());
+                            window.SetViewportForTest(1.4, 0); window.CaptureViewportForTest();
+                        }
                         Console.WriteLine($"V1_REOPEN_OK {phase} {sample.GenealogyId} {sample.LineageId} {secondId}");
                         verified = true; main.Close();
                     }

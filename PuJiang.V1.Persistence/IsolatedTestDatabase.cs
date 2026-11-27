@@ -64,6 +64,8 @@ public sealed class V1Context : DbContext
     internal DbSet<ExpansionState> ExpansionStates => Set<ExpansionState>();
     internal DbSet<ExpansionReceipt> ExpansionReceipts => Set<ExpansionReceipt>();
     internal DbSet<ExpansionVersion> ExpansionVersions => Set<ExpansionVersion>();
+    internal DbSet<ViewportState> ViewportStates => Set<ViewportState>();
+    internal DbSet<ViewportReceipt> ViewportReceipts => Set<ViewportReceipt>();
     protected override void OnConfiguring(DbContextOptionsBuilder options) => options.UseSqlite(_connectionString);
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -142,5 +144,7 @@ public sealed class V1Context : DbContext
         b.Entity<ExpansionState>().HasKey(x => new { x.GenealogyId, x.LineageId, x.ViewMode, x.PlacementId });
         b.Entity<ExpansionReceipt>().HasKey(x => x.OperationId);
         b.Entity<ExpansionVersion>().HasKey(x => new { x.GenealogyId, x.LineageId, x.ViewMode });
+        b.Entity<ViewportState>().HasKey(x => new { x.GenealogyId, x.LineageId, x.ViewMode });
+        b.Entity<ViewportReceipt>().HasKey(x => x.OperationId);
     }
 }
