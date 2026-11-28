@@ -1,6 +1,6 @@
 namespace PuJiang.V1.Application;
 
-public sealed record TiaoPreview(string ChildName, string FatherName, IReadOnlyList<MotherCandidate> Mothers, int Descendants, string Evidence);
+public sealed record TiaoPreview(string ChildName, string FatherName, IReadOnlyList<MotherCandidate> Mothers, int Descendants, string Evidence, Guid CarrierPlacementId = default);
 public sealed record CreateTiao(Guid OperationId, Guid GenealogyId, Guid LineageId, Guid ChildId, Guid SourcePlacementId, Guid FatherPlacementId, IReadOnlyList<Guid> MotherIds, string Evidence);
 public sealed record TiaoCreated(Guid RelationId, Guid PlacementId, bool Replayed);
 public sealed record TiaoInfo(Guid RelationId, Guid ChildId, Guid SourcePlacementId, Guid PlacementId, Guid FatherId, Guid FatherPlacementId, IReadOnlyList<MotherCandidate> Candidates, IReadOnlyList<Guid> MotherIds, string Evidence, string? BirthFatherName = null);

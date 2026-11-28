@@ -614,9 +614,9 @@ public sealed partial class V1FirstRootWindow : Window
                     inherit.Click += async (_, _) => await BeginSuccessionAsync(source.PersonId, source.PlacementId);
                     menu.Items.Add(inherit);
                 }
-                if (_tiao is not null && node.Original is ChildNode { PositionKind: ChildPositionKind.Ordinary } tiaoSource)
+                if (_tiao is not null && (node.Original is ChildNode { PositionKind: ChildPositionKind.Ordinary or ChildPositionKind.Succession or ChildPositionKind.BirthReference } || node.Original is RootNode { IsHeirPosition: true } or RootNode { IsBirthReference: true }) && !_childNodes.Any(x => x.PersonId == node.Person && x.PositionKind == ChildPositionKind.Tiao))
                 {
-                    var itemTiao = new MenuItem { Header = "挂接为祧子" }; itemTiao.Click += async (_, _) => await BeginTiaoAsync(tiaoSource.PersonId, tiaoSource.PlacementId); menu.Items.Add(itemTiao);
+                    var itemTiao = new MenuItem { Header = "挂接为祧子" }; itemTiao.Click += async (_, _) => await BeginTiaoAsync(node.Person, node.Placement); menu.Items.Add(itemTiao);
                 }
                 if (_succession is not null && detachedHeir)
                 {
@@ -743,7 +743,9 @@ public sealed partial class V1FirstRootWindow : Window
         {
             var preview = await _tiao.PreviewAsync(_genealogy, _lineage, person, placement, target.PlacementId);
             if (_personId != person || _placementId != placement || HasPending || _profileDirty || _input is not null) { _status.Text = "选择或草稿已变化，请重新操作。"; return; }
-            var selected = SelectTiaoMothers("确认承祧影响", $"人物：{preview.ChildName}\n祧父：{preview.FatherName}\n原位置及 {preview.Descendants} 位后代保持不变，新增祧子位置。\n选择祧母：", preview.Mothers, preview.Mothers.Select(x => x.PersonId).ToArray());
+            var heirCarrier = _childNodes.Any(x => x.PersonId == person && x.PlacementId == preview.CarrierPlacementId && x.PositionKind == ChildPositionKind.Succession) || _rootNodes.Any(x => x.PersonId == person && x.PlacementId == preview.CarrierPlacementId && x.IsHeirPosition);
+            var carrierNotice = heirCarrier ? "后代继续由嗣位承接。" : "后代继续由原位置承接。";
+            var selected = SelectTiaoMothers("确认承祧影响", $"人物：{preview.ChildName}\n祧父：{preview.FatherName}\n原位置及 {preview.Descendants} 位后代保持不变，新增祧子位置。\n{carrierNotice}\n选择祧母：", preview.Mothers, preview.Mothers.Select(x => x.PersonId).ToArray());
             if (selected is null) { _status.Text = "已取消承祧。"; return; }
             _pendingTiao = new(Guid.NewGuid(), _genealogy, _lineage, person, placement, target.PlacementId, selected, preview.Evidence); await SubmitTiaoAsync();
         }
@@ -767,6 +769,7 @@ public sealed partial class V1FirstRootWindow : Window
             }
             if (result is not null && _pendingTiao is { } created) { _personId = created.ChildId; _placementId = result.PlacementId; }
             _pendingTiao = null; _pendingTiaoMothers = null; _tiaoUnknown = false;
+            InvalidateSearch();
             try { await ReloadCoreAsync(); _status.Text = "承祧操作已保存并重新读取。"; } catch (Exception error) { _loadedOk = false; _status.Text = $"已保存，但重新读取失败：{error.Message}"; }
         }
         finally { _saving = false; UpdateButtons(); }
@@ -1202,6 +1205,8 @@ public sealed partial class V1FirstRootWindow : Window
     internal bool CanCloseForOwner() { if (!_saving && !HasPending && _input is null && !_profileDirty) return true; _status.Text = _uncertain || _childOrderUnknown || _branchUnknown || _successionUnknown || _tiaoUnknown ? "保存结果尚未确认，请重试以保留输入。" : "请先完成或取消当前输入。"; return false; }
 
     internal Task ReadyForTest => _ready.Task;
+    internal Task SubmitTiaoForTest(CreateTiao command) { _pendingTiao = command; return SubmitTiaoAsync(); }
+    internal Task RetryTiaoForTest() => SubmitTiaoAsync();
     internal Button AddChildButtonForTest => _addChild;
     internal Task RetryBranchForTest() => SubmitBranchAsync();
     internal Task SwitchLineageForTest(Guid id) => SwitchLineageAsync(id);

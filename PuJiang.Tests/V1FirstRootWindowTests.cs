@@ -17,6 +17,49 @@ namespace PuJiang.Tests;
 public sealed class V1FirstRootWindowTests
 {
     [Fact, Trait("Category", "UI")]
+    public async Task Combined_heir_tiao_positions_render_and_birth_reference_offers_tiao_entry()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database; var g = sample.GenealogyId; var l = sample.LineageId;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var children = new ChildApplication(new IsolatedChildStore(db));
+        var spouses = new SpouseApplication(new IsolatedSpouseStore(db)); var orders = new ChildOrderApplication(new IsolatedChildOrderStore(db));
+        var succession = new SuccessionApplication(new IsolatedSuccessionStore(db)); var tiaoStore = new IsolatedTiaoStore(db); var tiao = new TiaoApplication(tiaoStore);
+        var father = await roots.ExecuteAsync(new(Guid.NewGuid(), g, l, RootNameMode.Named, "冯生父", 1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(), g, l, father.PersonId, father.PlacementId, RootNameMode.Named, "冯子", 0, 2, 1));
+        await children.ExecuteAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, RootNameMode.Named, "冯后代", 0, 3, 2));
+        var heirFather = Guid.NewGuid(); var heirPlace = Guid.NewGuid(); var tiaoFather = Guid.NewGuid(); var tiaoPlace = Guid.NewGuid();
+        await using (var c = db.OpenContext()) { var a = new Person(heirFather, l, "冯嗣父", PersonSex.Male); a.SetGeneration(1); var b = new Person(tiaoFather, l, "冯祧父", PersonSex.Male); b.SetGeneration(1); c.People.AddRange(a, b); c.Placements.AddRange(new Placement(heirPlace, l, heirFather), new Placement(tiaoPlace, l, tiaoFather)); await c.SaveChangesAsync(); }
+        var sp = await succession.PreviewAsync(g, l, child.PersonId, child.PlacementId, heirPlace); var heir = await succession.CreateAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, heirPlace, sp.Evidence));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, g, l, "冯", children, spouses, childOrders: orders, branches: new BranchApplication(new IsolatedBranchStore(db)), succession: succession, tiao: tiao, search: new SearchLocationApplication(new IsolatedSearchLocationStore(db)), expansion: new IsolatedExpansionStore(db)); w.Show();
+            try
+            {
+                await w.ReadyForTest;
+                var birthCard = w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x => x.Tag is ChildNode n && n.PlacementId == child.PlacementId);
+                var menu = Assert.IsType<System.Windows.Controls.ContextMenu>(birthCard.ContextMenu);
+                Assert.Contains(menu.Items.OfType<System.Windows.Controls.MenuItem>(), x => Equals(x.Header, "挂接为祧子"));
+                var preview = await tiao.PreviewAsync(g, l, child.PersonId, child.PlacementId, tiaoPlace);
+                tiaoStore.AfterCreateCommitForTest = () => { tiaoStore.AfterCreateCommitForTest = null; throw new IOException("模拟提交后响应丢失"); };
+                tiaoStore.BeforeReceiptForTest = () => throw new IOException("模拟暂不能核实");
+                await w.SubmitTiaoForTest(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, tiaoPlace, Array.Empty<Guid>(), preview.Evidence));
+                Assert.Contains("尚未确认", w.StatusForTest); Assert.False(w.CanCloseForOwner());
+                tiaoStore.BeforeReceiptForTest = null; await w.RetryTiaoForTest(); Assert.Contains("已保存", w.StatusForTest);
+                TiaoCreated created; await using (var c = db.OpenContext()) { var relation = await c.TiaoSuccessions.SingleAsync(x => x.ChildId == child.PersonId); created = new(relation.Id, relation.TiaoPlacementId, false); }
+                await w.ReloadForTest(); await w.SearchForTest("冯子"); Assert.Equal(3, w.SearchResultsForTest.Count);
+                Assert.Contains(w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>(), x => x.Tag is ChildNode n && n.PlacementId == created.PlacementId && n.PositionKind == ChildPositionKind.Tiao);
+                await w.SelectForTest(child.PersonId, created.PlacementId); Assert.Contains("生父：冯生父", w.FamilyTextForTest);
+                Assert.Equal(heir.HeirPlacementId, (await tiao.ReadAsync(g, l, created.PlacementId))!.SourcePlacementId);
+                await w.ToggleExpansionForTest(heir.HeirPlacementId); Assert.True(w.CollapsedForTest(heir.HeirPlacementId));
+                await w.BeginChildInputForTest(); Assert.False(w.CollapsedForTest(heir.HeirPlacementId)); Assert.Equal(created.PlacementId, w.FocusForTest.Placement); Assert.True(w.DraftAttachedForTest);
+                w.SetInputForTest("新后代"); await w.ConfirmForTest();
+                var newPlace = Assert.IsType<Guid>(w.FocusForTest.Placement);
+                await using var check = db.OpenContext(); Assert.Equal(heir.HeirPlacementId, (await check.Placements.SingleAsync(x => x.Id == newPlace)).ParentPlacementId);
+            }
+            finally { tiaoStore.AfterCreateCommitForTest = null; tiaoStore.BeforeReceiptForTest = null; if (w.InputForTest is not null) w.CancelForTest(); await w.RetryTiaoForTest(); w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
     public async Task Tiao_position_displays_updated_birth_father_after_reattachment()
     {
         var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database; var g = sample.GenealogyId; var l = sample.LineageId;

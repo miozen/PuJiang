@@ -46,6 +46,8 @@ internal static class RestoreWorkerProgram
             return await V1AppReopenWorker.RunAsync(args[1], args[2]);
         if (args.Length == 3 && args[0] == "--v1-birth-reopen")
             return await V1BirthReferenceReopenWorker.RunAsync(args[1], args[2]);
+        if (args.Length == 3 && args[0] == "--v1-heir-tiao-reopen")
+            return await V1HeirTiaoReopenWorker.RunAsync(args[1], args[2]);
         if (args.Length != 3) return 2;
         var target = new TestDatabase(args[0]);
         var sourceDirectory = new TestDatabase(args[1]);

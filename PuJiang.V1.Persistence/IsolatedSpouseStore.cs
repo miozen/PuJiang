@@ -113,7 +113,8 @@ public sealed class IsolatedSpouseStore(IsolatedTestDatabase database) : ISpouse
         var location = await db.Placements.SingleOrDefaultAsync(x => x.Id == place && x.LineageId == l, ct) ?? throw new InvalidOperationException("父位置不存在。");
         OrdinaryChildRules.ValidateFather(father, location, l);
         var count = await db.Placements.CountAsync(x => x.LineageId == l && x.PersonId == p, ct);
-        if (count != 1 && (count != 2 || !await db.Successions.AnyAsync(x => x.LineageId == l && x.ChildId == p && (x.BirthPlacementId == place || x.HeirPlacementId == place), ct) && !await db.TiaoSuccessions.AnyAsync(x => x.LineageId == l && x.ChildId == p && (x.SourcePlacementId == place || x.TiaoPlacementId == place), ct))) throw new InvalidOperationException("其他多位置尚未接入，请先核实。");
+        var combined = count == 3 && await (from s in db.Successions join t in db.TiaoSuccessions on new { s.LineageId, s.ChildId } equals new { t.LineageId, t.ChildId } where s.LineageId == l && s.ChildId == p && t.SourcePlacementId == s.HeirPlacementId && s.BirthPlacementId != t.TiaoPlacementId && (s.BirthPlacementId == place || s.HeirPlacementId == place || t.TiaoPlacementId == place) select s.Id).AnyAsync(ct);
+        if (count != 1 && !combined && (count != 2 || !await db.Successions.AnyAsync(x => x.LineageId == l && x.ChildId == p && (x.BirthPlacementId == place || x.HeirPlacementId == place), ct) && !await db.TiaoSuccessions.AnyAsync(x => x.LineageId == l && x.ChildId == p && (x.SourcePlacementId == place || x.TiaoPlacementId == place), ct))) throw new InvalidOperationException("其他多位置尚未接入，请先核实。");
         return (father, location);
     }
     public async Task<SpouseCreated> AddAsync(AddSpouse command, CancellationToken cancellationToken)

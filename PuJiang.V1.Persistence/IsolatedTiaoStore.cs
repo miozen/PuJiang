@@ -7,9 +7,11 @@ namespace PuJiang.V1.Persistence;
 
 public sealed class IsolatedTiaoStore(IsolatedTestDatabase database) : ITiaoStore
 {
+    internal Func<Task>? AfterCreateCommitForTest { get; set; }
+    internal Func<Task>? BeforeReceiptForTest { get; set; }
     public async Task<bool> HasReceiptAsync(Guid operationId, CancellationToken ct)
-    { await using var db = database.OpenContext(); return await db.ChildOrderReceipts.AsNoTracking().AnyAsync(x => x.OperationId == operationId && (x.Payload.StartsWith("tiao:") || x.Payload.StartsWith("tiao-mothers:")), ct); }
-    private sealed record State(Person Child, Person Father, List<Placement> Places, List<Person> People, List<MotherCandidate> Candidates, int Descendants, string Evidence);
+    { if (BeforeReceiptForTest is not null) await BeforeReceiptForTest(); await using var db = database.OpenContext(); return await db.ChildOrderReceipts.AsNoTracking().AnyAsync(x => x.OperationId == operationId && (x.Payload.StartsWith("tiao:") || x.Payload.StartsWith("tiao-mothers:")), ct); }
+    private sealed record State(Person Child, Person Father, List<Placement> Places, List<Person> People, List<MotherCandidate> Candidates, int Descendants, Guid CarrierPlacementId, string Evidence);
     private static async Task<List<MotherCandidate>> Candidates(V1Context db, Guid lineage, Guid father, Guid child, List<Person> people, List<SpouseUnion> unions, CancellationToken ct)
     {
         var candidates = unions.Select(x => people.SingleOrDefault(p => p.Id == x.SpouseId)).Where(x => x is not null && x.Sex == PersonSex.Female && x.Id != child).Select(x => new MotherCandidate(x!.Id, x.Name)).ToList();
@@ -34,23 +36,38 @@ public sealed class IsolatedTiaoStore(IsolatedTestDatabase database) : ITiaoStor
         var source = places.SingleOrDefault(x => x.Id == sourceId && x.PersonId == childId) ?? throw new InvalidOperationException("来源位置已失效。");
         var target = places.SingleOrDefault(x => x.Id == fatherPlaceId) ?? throw new InvalidOperationException("祧父位置已失效。");
         var child = people.Single(x => x.Id == childId); var father = people.Single(x => x.Id == target.PersonId);
-        if (source.ParentPlacementId is null || childId == father.Id || father.Sex != PersonSex.Male || child.Sex == PersonSex.Unknown || child.ExplicitGeneration is null || father.ExplicitGeneration is null) throw new InvalidOperationException("人物、位置或世代不符合本批范围。");
-        if (places.Count(x => x.PersonId == childId) != 1 || places.Count(x => x.PersonId == father.Id) != 1 || await db.Successions.AnyAsync(x => x.LineageId == l && (x.ChildId == childId || x.ChildId == father.Id), ct) || await db.TiaoSuccessions.AnyAsync(x => x.LineageId == l && (x.ChildId == childId || x.ChildId == father.Id), ct)) throw new InvalidOperationException("已有特殊位置不在本批范围。");
-        var sourceParent = places.Single(x => x.Id == source.ParentPlacementId);
-        if (sourceParent.Id == target.Id || !await db.BiologicalParents.AnyAsync(x => x.LineageId == l && x.ChildId == childId && x.ParentId == sourceParent.PersonId && x.Role == ParentRole.Father, ct)) throw new InvalidOperationException("来源生父关系或目标位置无效。");
-        var branch = new HashSet<Guid> { source.Id }; var queue = new Queue<Guid>(); queue.Enqueue(source.Id);
+        if (childId == father.Id || father.Sex != PersonSex.Male || child.Sex == PersonSex.Unknown || child.ExplicitGeneration is null || father.ExplicitGeneration is null) throw new InvalidOperationException("人物、位置或世代不符合本批范围。");
+        var relations = await db.Successions.AsNoTracking().Where(x => x.LineageId == l && (x.ChildId == childId || x.ChildId == father.Id)).ToListAsync(ct);
+        var heir = relations.SingleOrDefault(x => x.ChildId == childId);
+        if (places.Count(x => x.PersonId == father.Id) != 1 || relations.Any(x => x.ChildId == father.Id) || await db.TiaoSuccessions.AnyAsync(x => x.LineageId == l && (x.ChildId == childId || x.ChildId == father.Id), ct)) throw new InvalidOperationException("已有特殊位置不在本批范围。");
+        var parents = await db.BiologicalParents.AsNoTracking().Where(x => x.LineageId == l && x.ChildId == childId).ToListAsync(ct);
+        var bio = parents.SingleOrDefault(x => x.Role == ParentRole.Father) ?? throw new InvalidOperationException("生父关系不存在。");
+        var carrier = source;
+        if (heir is null)
+        {
+            if (places.Count(x => x.PersonId == childId) != 1 || source.ParentPlacementId is not Guid parent || places.Single(x => x.Id == parent).PersonId != bio.ParentId || parent == target.Id) throw new InvalidOperationException("来源生父关系或目标位置无效。");
+        }
+        else
+        {
+            var own = places.Where(x => x.PersonId == childId).ToArray();
+            if (own.Length != 2 || source.Id != heir.BirthPlacementId && source.Id != heir.HeirPlacementId || father.Id == bio.ParentId || father.Id == heir.HeirFatherId) throw new InvalidOperationException("来源或祧父位置不符合本批范围。");
+            var birth = own.SingleOrDefault(x => x.Id == heir.BirthPlacementId) ?? throw new InvalidOperationException("出生位置已失效。");
+            carrier = own.SingleOrDefault(x => x.Id == heir.HeirPlacementId) ?? throw new InvalidOperationException("承接位置已失效。");
+            if (birth.ParentPlacementId is Guid bp && places.Single(x => x.Id == bp).PersonId != bio.ParentId || carrier.ParentPlacementId is Guid hp && hp != heir.HeirFatherPlacementId || places.Any(x => x.ParentPlacementId == birth.Id)) throw new InvalidOperationException("位置与父母或后代承接不一致。");
+        }
+        var branch = new HashSet<Guid> { carrier.Id }; var queue = new Queue<Guid>(); queue.Enqueue(carrier.Id);
         while (queue.TryDequeue(out var id)) foreach (var p in places.Where(x => x.ParentPlacementId == id)) { if (!branch.Add(p.Id)) throw new InvalidOperationException("位置存在循环。"); queue.Enqueue(p.Id); }
         if (branch.Contains(target.Id)) throw new InvalidOperationException("不能挂接到本人或后代。");
         var targetOrder = await IsolatedChildOrderStore.Load(db, g, l, target.Id, ct);
         var unions = await db.SpouseUnions.AsNoTracking().Where(x => x.LineageId == l && x.FatherId == father.Id).ToListAsync(ct);
         var candidates = await Candidates(db, l, father.Id, childId, people, unions, ct);
-        var evidence = JsonSerializer.Serialize(new { Child = child.Id, child.Name, child.Sex, child.ExplicitGeneration, Father = father.Id, FatherName = father.Name, FatherSex = father.Sex, FatherGeneration = father.ExplicitGeneration, Places = places.OrderBy(x => x.Id).Select(x => new { x.Id, x.PersonId, x.ParentPlacementId, x.Position }).ToArray(), Unions = unions.OrderBy(x => x.Id).Select(x => new { x.Id, x.SpouseId }).ToArray(), Candidates = candidates, targetOrder.Revision, Order = IsolatedChildOrderStore.Evidence(targetOrder.Items) });
-        return new(child, father, places, people, candidates, branch.Count - 1, evidence);
+        var evidence = JsonSerializer.Serialize(new { Child = child.Id, child.Name, child.Sex, child.ExplicitGeneration, child.MotherExplicitlyCleared, Father = father.Id, FatherName = father.Name, FatherSex = father.Sex, FatherGeneration = father.ExplicitGeneration, Parents = parents.OrderBy(x => x.Id).Select(x => new { x.Id, x.ParentId, x.Role }).ToArray(), Heir = heir is null ? null : new { heir.Id, heir.BirthPlacementId, heir.HeirPlacementId, heir.HeirFatherId, heir.HeirFatherPlacementId, heir.HeirMotherId, heir.MotherExplicitlyCleared }, Carrier = carrier.Id, Places = places.OrderBy(x => x.Id).Select(x => new { x.Id, x.PersonId, x.ParentPlacementId, x.Position }).ToArray(), Unions = unions.OrderBy(x => x.Id).Select(x => new { x.Id, x.SpouseId }).ToArray(), Candidates = candidates, targetOrder.Revision, Order = IsolatedChildOrderStore.Evidence(targetOrder.Items) });
+        return new(child, father, places, people, candidates, branch.Count - 1, carrier.Id, evidence);
     }
     public async Task<TiaoPreview> PreviewAsync(Guid g, Guid l, Guid child, Guid source, Guid father, CancellationToken ct)
     {
         await using var db = database.OpenContext(); await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var s = await Load(db, g, l, child, source, father, ct); await tx.CommitAsync(ct); return new(s.Child.Name, s.Father.Name, s.Candidates, s.Descendants, s.Evidence);
+        var s = await Load(db, g, l, child, source, father, ct); await tx.CommitAsync(ct); return new(s.Child.Name, s.Father.Name, s.Candidates, s.Descendants, s.Evidence, s.CarrierPlacementId);
     }
     public async Task<TiaoCreated> CreateAsync(CreateTiao c, CancellationToken ct)
     {
@@ -63,10 +80,12 @@ public sealed class IsolatedTiaoStore(IsolatedTestDatabase database) : ITiaoStor
         var order = await IsolatedChildOrderStore.Load(db, c.GenealogyId, c.LineageId, c.FatherPlacementId, ct);
         var insert = order.Items.Count(x => x.Person.Sex <= s.Child.Sex); for (var i = insert; i < order.Items.Count; i++) order.Items[i].Place.SetPosition(i + 2);
         var place = Guid.NewGuid(); var relation = Guid.NewGuid(); db.Placements.Add(new Placement(place, c.LineageId, c.ChildId, c.FatherPlacementId, insert + 1));
-        db.TiaoSuccessions.Add(new TiaoSuccession(relation, c.LineageId, c.ChildId, c.SourcePlacementId, place, s.Father.Id, c.FatherPlacementId));
+        db.TiaoSuccessions.Add(new TiaoSuccession(relation, c.LineageId, c.ChildId, s.CarrierPlacementId, place, s.Father.Id, c.FatherPlacementId));
         foreach (var id in c.MotherIds) db.TiaoMothers.Add(new TiaoMother(c.LineageId, relation, id));
         await ChildOrderVersions.Touch(db, c.LineageId, c.FatherPlacementId, ct); db.ChildOrderReceipts.Add(new() { OperationId = c.OperationId, Payload = payload });
-        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return new(relation, place, false);
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        if (AfterCreateCommitForTest is not null) await AfterCreateCommitForTest();
+        return new(relation, place, false);
     }
     private static async Task<TiaoInfo> Info(V1Context db, TiaoSuccession relation, CancellationToken ct)
     {
