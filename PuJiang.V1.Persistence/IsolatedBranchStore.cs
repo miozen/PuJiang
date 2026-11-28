@@ -7,10 +7,13 @@ namespace PuJiang.V1.Persistence;
 
 public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranchStore
 {
+    internal Func<Task>? AfterAttachCommitForTest { get; set; }
+    internal Func<Task>? BeforeAttachReceiptForTest { get; set; }
     private sealed record AttachState(Snapshot Snapshot, Person Source, Person Target, Person? Mother, int Generation, string Evidence);
     private static async Task<AttachState> LoadAttach(V1Context db, Guid g, Guid l, Guid person, Guid place, Guid targetPlace, CancellationToken ct)
     {
-        var s = await LoadSnapshot(db, g, l, person, place, ct, allowTiao: true);
+        var isDetachedBirth = await db.Successions.AnyAsync(x => x.LineageId == l && x.ChildId == person && x.BirthPlacementId == place, ct);
+        var s = await LoadSnapshot(db, g, l, person, place, ct, allowTiao: true, allowHeirBirth: isDetachedBirth);
         if (s.Tiao is not null && s.Tiao.SourcePlacementId != place) throw new InvalidOperationException("请选择祧子的原承接分支挂接。");
         if (s.Tiao is not null && s.Tiao.FatherPlacementId == targetPlace) throw new InvalidOperationException("该父位置已有同一人物的祧位，请选择其他新父位置。");
         if (s.ParentPlacementId is not null) throw new InvalidOperationException("请先将分支拆出，再挂接。");
@@ -21,6 +24,7 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
         if (target.Sex != PersonSex.Male || source.Sex is not (PersonSex.Male or PersonSex.Female) || target.ExplicitGeneration is null or <= 0 || source.ExplicitGeneration is null or <= 0) throw new InvalidOperationException("目标父亲或分支资料不符合普通挂接条件。");
         if (s.Places.Count(x => x.PersonId == target.Id) != 1) throw new InvalidOperationException("目标多位置暂不支持。");
         var order = await IsolatedChildOrderStore.Load(db, g, l, targetPlace, ct);
+        if (order.Items.Any(x => x.Person.Id == person)) throw new InvalidOperationException("目标父位置已有该人物，请选择其他位置。");
         var (spouseGroup, spouses) = await SpouseOrderQueries.Read(db, l, target.Id, ct);
         var mother = spouses.Count == 0 ? null : s.People.SingleOrDefault(x => x.Id == spouses[0].Union.SpouseId);
         if (spouses.Count > 0 && (mother is null || mother.Sex != PersonSex.Female || mother.Id == person)) throw new InvalidOperationException("首位配偶生母角色无效，请先核实。");
@@ -30,7 +34,7 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
             var member = s.People.Single(x => x.Id == id);
             if (member.ExplicitGeneration is null or <= 0 || member.ExplicitGeneration.Value + delta is <= 0 or > int.MaxValue) throw new InvalidOperationException("分支世代无效或超出范围，请先核实。");
             var childPlace = s.Places.Single(x => x.PersonId == id && s.BranchPlaceIds.Contains(x.Id));
-            if (childPlace.ParentPlacementId is Guid parentId)
+            if (id != person && childPlace.ParentPlacementId is Guid parentId)
             {
                 var parent = s.Places.Single(x => x.Id == parentId);
                 var parentPerson = s.People.Single(x => x.Id == parent.PersonId);
@@ -48,11 +52,11 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
         var father = a.Snapshot.Parents.SingleOrDefault(x => x.ChildId == person && x.Role == ParentRole.Father);
         var mother = a.Snapshot.Parents.SingleOrDefault(x => x.ChildId == person && x.Role == ParentRole.Mother);
         string? Name(Guid? id) => id is null ? null : a.Snapshot.People.Single(x => x.Id == id).Name;
-        var result = new AttachPreview(a.Source.Name, a.Target.Name, Name(father?.ParentId), Name(mother?.ParentId), a.Mother?.Name, a.Source.ExplicitGeneration!.Value, a.Generation, a.Snapshot.BranchPersonIds.Count, a.Evidence);
+        var result = new AttachPreview(a.Source.Name, a.Target.Name, Name(father?.ParentId), Name(mother?.ParentId), a.Mother?.Name, a.Source.ExplicitGeneration!.Value, a.Generation, a.Snapshot.BranchPersonIds.Count, a.Evidence, a.Snapshot.Heir?.BirthPlacementId == place, a.Snapshot.Tiao is not null);
         await tx.CommitAsync(ct); return result;
     }
     public async Task<bool> HasAttachReceiptAsync(Guid id, CancellationToken ct)
-    { await using var db = database.OpenContext(); return await db.ChildOrderReceipts.AsNoTracking().AnyAsync(x => x.OperationId == id && x.Payload.StartsWith("attach:"), ct); }
+    { if (BeforeAttachReceiptForTest is not null) await BeforeAttachReceiptForTest(); await using var db = database.OpenContext(); return await db.ChildOrderReceipts.AsNoTracking().AnyAsync(x => x.OperationId == id && x.Payload.StartsWith("attach:"), ct); }
     public async Task AttachAsync(AttachBranch command, CancellationToken ct)
     {
         await using var db = database.OpenContext(); await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -82,6 +86,7 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
         await ChildOrderVersions.Touch(db, command.LineageId, command.TargetPlacementId, ct);
         db.ChildOrderReceipts.Add(new() { OperationId = command.OperationId, Payload = payload });
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        if (AfterAttachCommitForTest is not null) await AfterAttachCommitForTest();
     }
     public async Task<RootParentInfo> ReadRootParentsAsync(Guid genealogyId, Guid lineageId, Guid personId, Guid placementId, CancellationToken ct)
     {
@@ -119,7 +124,7 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
         var fatherName = string.IsNullOrWhiteSpace(command.FatherName) ? null : command.FatherName.Trim();
         var motherName = string.IsNullOrWhiteSpace(command.MotherName) ? null : command.MotherName.Trim();
         var changeFather = fatherName != current.FatherName; var changeMother = motherName != current.MotherName;
-        if (changeFather && await db.Successions.AnyAsync(x => x.LineageId == command.LineageId && x.ChildId == command.PersonId && x.HeirPlacementId == command.PlacementId, ct))
+        if (changeFather && await db.Successions.AnyAsync(x => x.LineageId == command.LineageId && x.ChildId == command.PersonId && (x.HeirPlacementId == command.PlacementId || x.BirthPlacementId == command.PlacementId), ct))
             throw new InvalidOperationException("该人物仍有出生位置引用，暂不能从独立分支更改生父，请先核实。");
         var child = await db.People.SingleAsync(x => x.LineageId == command.LineageId && x.Id == command.PersonId, ct);
         var relations = await db.BiologicalParents.Where(x => x.LineageId == command.LineageId && x.ChildId == command.PersonId).ToListAsync(ct);
@@ -147,7 +152,7 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
     }
     private sealed record Snapshot(List<Placement> Places, List<Person> People, List<BiologicalParent> Parents, List<SpouseUnion> Unions, List<SpouseOrderEntry> Orders, List<ChildOrderVersion> Revisions, HashSet<Guid> BranchPlaceIds, HashSet<Guid> BranchPersonIds, Guid? ParentPlacementId, string Evidence, Succession? Heir, TiaoSuccession? Tiao);
 
-    private static async Task<Snapshot> LoadSnapshot(V1Context db, Guid g, Guid l, Guid person, Guid placement, CancellationToken ct, bool allowHeir = false, bool allowTiao = false)
+    private static async Task<Snapshot> LoadSnapshot(V1Context db, Guid g, Guid l, Guid person, Guid placement, CancellationToken ct, bool allowHeir = false, bool allowTiao = false, bool allowHeirBirth = false)
     {
         if (!await db.Lineages.AnyAsync(x => x.Id == l && x.GenealogyId == g, ct)) throw new InvalidOperationException("谱系已失效。");
         var places = await db.Placements.AsNoTracking().Where(x => x.LineageId == l).ToListAsync(ct);
@@ -164,14 +169,15 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
         var generationReceipts = await db.GenerationReceipts.AsNoTracking().Where(x => x.Payload.Contains(lineageText)).Select(x => x.OperationId).ToListAsync(ct);
         var rootReceipts = await db.RootDetailsReceipts.AsNoTracking().Where(x => x.Payload.Contains(lineageText)).Select(x => x.OperationId).ToListAsync(ct);
         var root = places.SingleOrDefault(x => x.Id == placement && x.PersonId == person) ?? throw new InvalidOperationException("当前人物位置已失效。");
-        var heir = allowHeir ? successions.SingleOrDefault(x => x.HeirPlacementId == placement && x.ChildId == person) : null;
+        var heir = allowHeir || allowHeirBirth ? successions.SingleOrDefault(x => x.ChildId == person && (allowHeir && x.HeirPlacementId == placement || allowHeirBirth && x.BirthPlacementId == placement)) : null;
         if (heir is not null)
         {
-            var birth = places.SingleOrDefault(x => x.Id == heir.BirthPlacementId && x.PersonId == person && x.ParentPlacementId != null) ?? throw new InvalidOperationException("出生位置失效，请先核实。");
-            var birthParent = places.Single(x => x.Id == birth.ParentPlacementId);
-            if (!parents.Any(x => x.ChildId == person && x.ParentId == birthParent.PersonId && x.Role == ParentRole.Father) || root.ParentPlacementId is Guid parent && parent != heir.HeirFatherPlacementId || places.Any(x => x.ParentPlacementId == birth.Id)) throw new InvalidOperationException("嗣子或出生位置不一致，请先核实。");
+            var birth = places.SingleOrDefault(x => x.Id == heir.BirthPlacementId && x.PersonId == person) ?? throw new InvalidOperationException("出生位置失效，请先核实。");
+            var heirPlace = places.SingleOrDefault(x => x.Id == heir.HeirPlacementId && x.PersonId == person) ?? throw new InvalidOperationException("嗣子位置失效，请先核实。");
+            if (birth.ParentPlacementId is Guid birthParentId && !parents.Any(x => x.ChildId == person && x.ParentId == places.Single(p => p.Id == birthParentId).PersonId && x.Role == ParentRole.Father) || birth.ParentPlacementId is null && !parents.Any(x => x.ChildId == person && x.Role == ParentRole.Father) || heirPlace.ParentPlacementId is Guid parent && parent != heir.HeirFatherPlacementId || places.Any(x => x.ParentPlacementId == birth.Id)) throw new InvalidOperationException("嗣子或出生位置不一致，请先核实。");
         }
-        var ids = new HashSet<Guid> { root.Id }; var queue = new Queue<Guid>(); queue.Enqueue(root.Id);
+        var branchRoot = allowHeirBirth && heir is not null ? heir.HeirPlacementId : root.Id;
+        var ids = new HashSet<Guid> { branchRoot }; var queue = new Queue<Guid>(); queue.Enqueue(branchRoot);
         while (queue.TryDequeue(out var parent)) foreach (var child in places.Where(x => x.ParentPlacementId == parent)) { if (!ids.Add(child.Id)) throw new InvalidOperationException("位置结构异常。"); queue.Enqueue(child.Id); }
         var personIds = places.Where(x => ids.Contains(x.Id)).Select(x => x.PersonId).ToHashSet();
         var tiaos = await db.TiaoSuccessions.AsNoTracking().Where(x => x.LineageId == l).ToListAsync(ct);
@@ -360,11 +366,13 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
         var payload = "detach:" + JsonSerializer.Serialize(command);
         var receipt = await db.ChildOrderReceipts.SingleOrDefaultAsync(x => x.OperationId == command.OperationId, ct);
         if (receipt is not null) { if (receipt.Payload != payload) throw new InvalidOperationException("操作身份已用于不同输入。"); return; }
-        if (await db.Successions.AnyAsync(x => x.LineageId == command.LineageId && x.BirthPlacementId == command.PlacementId, ct)) throw new InvalidOperationException("出生引用位置不承接后代，请选择嗣子位置拆支。");
         var group = await IsolatedChildOrderStore.Load(db, command.GenealogyId, command.LineageId, command.ParentPlacementId, ct);
         if (group.Revision != command.ExpectedRevision || IsolatedChildOrderStore.Evidence(group.Items) != command.ExpectedEvidence) throw new InvalidOperationException("同胞或父位置已变化，请重新发起拆支。");
         var selected = group.Items.SingleOrDefault(x => x.Place.Id == command.PlacementId && x.Person.Id == command.PersonId);
         if (selected.Place is null) throw new InvalidOperationException("目标位置已失效。");
+        var birthReference = await db.Successions.SingleOrDefaultAsync(x => x.LineageId == command.LineageId && x.BirthPlacementId == command.PlacementId, ct);
+        if ((birthReference is not null) != command.ExpectedBirthReference || birthReference is not null && birthReference.Id != command.ExpectedSuccessionId) throw new InvalidOperationException("位置类型或嗣继关系已变化，请重新读取并操作。");
+        if (birthReference is not null && (birthReference.ChildId != command.PersonId || await db.Placements.AnyAsync(x => x.LineageId == command.LineageId && x.ParentPlacementId == command.PlacementId, ct))) throw new InvalidOperationException("出生引用或后代承接不一致，请先核实。");
         var succession = await db.Successions.SingleOrDefaultAsync(x => x.LineageId == command.LineageId && x.HeirPlacementId == command.PlacementId, ct);
         if (succession is not null && (succession.ChildId != command.PersonId || succession.HeirFatherPlacementId != command.ParentPlacementId)) throw new InvalidOperationException("嗣子位置与嗣父关系不一致。");
         selected.Place.Detach(); group.Items.Remove(selected);

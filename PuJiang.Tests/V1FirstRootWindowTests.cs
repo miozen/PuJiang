@@ -17,6 +17,69 @@ namespace PuJiang.Tests;
 public sealed class V1FirstRootWindowTests
 {
     [Fact, Trait("Category", "UI")]
+    public async Task Tiao_position_displays_updated_birth_father_after_reattachment()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database; var g = sample.GenealogyId; var l = sample.LineageId;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var children = new ChildApplication(new IsolatedChildStore(db));
+        var spouses = new SpouseApplication(new IsolatedSpouseStore(db)); var profiles = new PersonProfileApplication(new IsolatedPersonProfileStore(db));
+        var orders = new ChildOrderApplication(new IsolatedChildOrderStore(db)); var branches = new BranchApplication(new IsolatedBranchStore(db)); var tiao = new TiaoApplication(new IsolatedTiaoStore(db));
+        var father=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"冯原生父",1));
+        var child=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,father.PersonId,father.PlacementId,RootNameMode.Named,"冯子",0,2,1));
+        var tiaoFather=Guid.NewGuid(); var tiaoPlace=Guid.NewGuid(); var newFather=Guid.NewGuid(); var newPlace=Guid.NewGuid();
+        await using(var c=db.OpenContext()){var a=new Person(tiaoFather,l,"冯祧父",PersonSex.Male);a.SetGeneration(1);var b=new Person(newFather,l,"冯新生父",PersonSex.Male);b.SetGeneration(1);c.People.AddRange(a,b);c.Placements.AddRange(new Placement(tiaoPlace,l,tiaoFather),new Placement(newPlace,l,newFather));await c.SaveChangesAsync();}
+        var tiaoPreview=await tiao.PreviewAsync(g,l,child.PersonId,child.PlacementId,tiaoPlace);
+        var created=await tiao.CreateAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,tiaoPlace,Array.Empty<Guid>(),tiaoPreview.Evidence));
+        await RunSta(async () =>
+        {
+            var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,childOrders:orders,branches:branches,tiao:tiao);w.Show();
+            try { await w.ReadyForTest; await w.DetachForTest(child.PersonId,child.PlacementId); await w.AttachForTest(child.PersonId,child.PlacementId,newPlace); Assert.Contains("已保存",w.StatusForTest); await w.SelectForTest(child.PersonId,created.PlacementId); Assert.Contains("生父：冯新生父",w.FamilyTextForTest); }
+            finally { w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Birth_reference_detach_and_attach_keeps_heir_branch_and_updates_father()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database; var g = sample.GenealogyId; var l = sample.LineageId;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var children = new ChildApplication(new IsolatedChildStore(db));
+        var spouse = new SpouseApplication(new IsolatedSpouseStore(db)); var profiles = new PersonProfileApplication(new IsolatedPersonProfileStore(db));
+        var orders = new ChildOrderApplication(new IsolatedChildOrderStore(db)); var branchStore = new IsolatedBranchStore(db); var branches = new BranchApplication(branchStore);
+        var succession = new SuccessionApplication(new IsolatedSuccessionStore(db));
+        var father = await roots.ExecuteAsync(new(Guid.NewGuid(), g, l, RootNameMode.Named, "冯原生父", 1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(), g, l, father.PersonId, father.PlacementId, RootNameMode.Named, "冯子", 0, 2, 1));
+        var grandchild = await children.ExecuteAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, RootNameMode.Named, "冯孙", 0, 3, 2));
+        var heirFather = Guid.NewGuid(); var heirPlace = Guid.NewGuid(); var newFather = Guid.NewGuid(); var newPlace = Guid.NewGuid();
+        await using (var c = db.OpenContext()) { var a = new Person(heirFather, l, "冯嗣父", PersonSex.Male); a.SetGeneration(1); var b = new Person(newFather, l, "冯新生父", PersonSex.Male); b.SetGeneration(3); c.People.AddRange(a,b); c.Placements.AddRange(new Placement(heirPlace,l,heirFather),new Placement(newPlace,l,newFather)); await c.SaveChangesAsync(); }
+        var prev = await succession.PreviewAsync(g,l,child.PersonId,child.PlacementId,heirPlace);
+        var heir = await succession.CreateAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,heirPlace,prev.Evidence));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots,g,l,"冯",children,spouse,profiles,childOrders:orders,branches:branches,succession:succession,search:new SearchLocationApplication(new IsolatedSearchLocationStore(db))); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SearchForTest("冯子"); Assert.Equal(2, w.SearchResultsForTest.Count);
+                await w.DetachForTest(child.PersonId,child.PlacementId); Assert.Empty(w.SearchResultsForTest);
+                Assert.Contains("已保存",w.StatusForTest);
+                var card = w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x => x.Tag is RootNode n && n.PlacementId == child.PlacementId && n.IsBirthReference);
+                Assert.Contains("出生引用",Assert.IsType<System.Windows.Controls.TextBlock>(card.Child).Text);
+                await w.SelectForTest(child.PersonId,child.PlacementId); Assert.False(w.AddChildButtonForTest.IsEnabled);
+                var menu = Assert.IsType<System.Windows.Controls.ContextMenu>(card.ContextMenu);
+                Assert.Contains(menu.Items.OfType<System.Windows.Controls.MenuItem>(), x => Equals(x.Header,"挂接此分支"));
+                Assert.False(menu.Items.OfType<System.Windows.Controls.MenuItem>().Single(x => Equals(x.Header,"添加子女")).IsEnabled);
+                await w.SearchForTest("冯子"); Assert.Contains(w.SearchResultsForTest, x => x.PlacementId == child.PlacementId && x.Label.Contains("出生引用"));
+                branchStore.AfterAttachCommitForTest = () => { branchStore.AfterAttachCommitForTest = null; throw new IOException("响应丢失"); };
+                branchStore.BeforeAttachReceiptForTest = () => throw new IOException("暂不能核实");
+                await w.AttachForTest(child.PersonId,child.PlacementId,newPlace); Assert.Contains("尚未确认",w.StatusForTest);
+                Assert.False(w.CanCloseForOwner()); branchStore.BeforeAttachReceiptForTest = null;
+                await w.RetryBranchForTest(); Assert.Contains("已保存",w.StatusForTest); Assert.Empty(w.SearchResultsForTest);
+                await w.SelectForTest(child.PersonId,heir.HeirPlacementId); Assert.Contains("生父：冯新生父",w.FamilyTextForTest);
+                await using var check=db.OpenContext(); Assert.Equal(5,(await check.People.SingleAsync(x=>x.Id==grandchild.PersonId)).ExplicitGeneration);
+            }
+            finally { branchStore.AfterAttachCommitForTest = null; branchStore.BeforeAttachReceiptForTest = null; await w.RetryBranchForTest(); w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
     public async Task Tiny_viewport_keeps_selected_card_center_visible_after_reload()
     {
         var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database;

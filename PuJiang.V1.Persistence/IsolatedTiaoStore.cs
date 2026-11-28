@@ -74,8 +74,10 @@ public sealed class IsolatedTiaoStore(IsolatedTestDatabase database) : ITiaoStor
         var people = await db.People.AsNoTracking().Where(x => x.LineageId == relation.LineageId).ToListAsync(ct);
         var candidates = await Candidates(db, relation.LineageId, relation.FatherId, relation.ChildId, people, unions, ct);
         var mothers = await db.TiaoMothers.AsNoTracking().Where(x => x.LineageId == relation.LineageId && x.TiaoSuccessionId == relation.Id).Select(x => x.MotherId).ToListAsync(ct); mothers.Sort();
+        var father = await db.BiologicalParents.AsNoTracking().SingleOrDefaultAsync(x => x.LineageId == relation.LineageId && x.ChildId == relation.ChildId && x.Role == ParentRole.Father, ct);
+        var birthFatherName = father is null ? null : people.SingleOrDefault(x => x.Id == father.ParentId)?.Name ?? throw new InvalidOperationException("生父资料不存在。");
         var evidence = JsonSerializer.Serialize(new { relation.Id, Candidates = candidates, Mothers = mothers });
-        return new(relation.Id, relation.ChildId, relation.SourcePlacementId, relation.TiaoPlacementId, relation.FatherId, relation.FatherPlacementId, candidates, mothers, evidence);
+        return new(relation.Id, relation.ChildId, relation.SourcePlacementId, relation.TiaoPlacementId, relation.FatherId, relation.FatherPlacementId, candidates, mothers, evidence, birthFatherName);
     }
     public async Task<TiaoInfo?> ReadAsync(Guid g, Guid l, Guid place, CancellationToken ct)
     {

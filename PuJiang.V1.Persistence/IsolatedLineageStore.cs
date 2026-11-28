@@ -58,6 +58,8 @@ public sealed class IsolatedLineageStore(IsolatedTestDatabase database) : ILinea
         var project=await db.Genealogies.AsNoTracking().SingleAsync(x=>x.Id==g,ct);
         var people=await db.People.AsNoTracking().Where(x=>x.LineageId==l).Select(x=>x.Sex).ToListAsync(ct);
         var roots=await (from p in db.Placements.AsNoTracking() join person in db.People.AsNoTracking() on new {p.LineageId, Id=p.PersonId} equals new {person.LineageId, person.Id} where p.LineageId==l && p.ParentPlacementId==null select new RootNode(person.Id,p.Id,person.Name,person.ExplicitGeneration,person.Title,person.Notes)).ToListAsync(ct);
+        var references=await db.Successions.AsNoTracking().Where(x=>x.LineageId==l).Select(x=>new{x.BirthPlacementId,x.HeirPlacementId}).ToListAsync(ct);
+        roots=roots.Select(x=>x with {IsBirthReference=references.Any(r=>r.BirthPlacementId==x.PlacementId),IsHeirPosition=references.Any(r=>r.HeirPlacementId==x.PlacementId)}).ToList();
         var entries=await db.LineageActivities.AsNoTracking().Where(x=>x.LineageId==l).ToListAsync(ct);
         var result=new LineageHome(line.Id,line.Name,line.Category,line.Region,line.Topic,line.Hall,line.Notes,project.Surname??"",people.Count,people.Count(x=>x==PersonSex.Male),people.Count(x=>x==PersonSex.Female),people.Count(x=>x==PersonSex.Unknown),roots,entries.OrderByDescending(x=>x.OccurredAt).Select(x=>new LineageActivityView(x.Kind,x.Detail,x.OccurredAt)).ToArray());
         await tx.CommitAsync(ct); return result;

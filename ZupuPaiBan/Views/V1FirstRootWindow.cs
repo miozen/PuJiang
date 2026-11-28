@@ -195,7 +195,7 @@ public sealed partial class V1FirstRootWindow : Window
         var enter=new Button { Content="进入修谱", Margin=new Thickness(0,10,0,5), Padding=new Thickness(6), HorizontalAlignment=HorizontalAlignment.Left }; _home.Children.Add(enter); enter.Click += async (_,_) => await EnterCanvasAsync(null);
         _home.Children.Add(new TextBlock { Text="首节点", Margin=new Thickness(0,8,0,4), FontWeight=FontWeights.Bold });
         if(home.Roots.Count==0) _home.Children.Add(new TextBlock { Text="暂无首节点" });
-        foreach(var root in home.Roots) { var button=new Button { Content=root.Name.Length==0?"（空姓名）":root.Name, Margin=new Thickness(0,2,0,2), HorizontalAlignment=HorizontalAlignment.Left }; _home.Children.Add(button); button.Click += async (_,_) => await EnterCanvasAsync(root); }
+        foreach(var root in home.Roots) { var button=new Button { Content=(root.Name.Length==0?"（空姓名）":root.Name)+(root.IsBirthReference?"（出生引用）":root.IsHeirPosition?"（已拆嗣位）":""), Margin=new Thickness(0,2,0,2), HorizontalAlignment=HorizontalAlignment.Left }; _home.Children.Add(button); button.Click += async (_,_) => await EnterCanvasAsync(root); }
         _home.Children.Add(new TextBlock { Text="操作日志（记录谱系、首节点创建及分支挂接）", Margin=new Thickness(0,10,0,4), TextWrapping=TextWrapping.Wrap, FontWeight=FontWeights.Bold });
         if(home.Activities.Count==0) _home.Children.Add(new TextBlock { Text="暂无记录" });
         foreach(var item in home.Activities) _home.Children.Add(new TextBlock { Text=$"{item.OccurredAt.ToLocalTime():yyyy-MM-dd HH:mm}　{item.Kind}　{ActivityDetail(item)}", TextWrapping=TextWrapping.Wrap });
@@ -315,6 +315,7 @@ public sealed partial class V1FirstRootWindow : Window
     }
     private void BeginFamilyInput(InputKind kind)
     {
+        if (_rootNodes.Any(x => x.IsBirthReference && x.PersonId == _personId && x.PlacementId == _placementId)) { _status.Text = "出生引用不承接后代，请选择承接位置。"; return; }
         if (!_loadedOk || _saving || HasPending || _profileDirty || _input is not null || _personId is null || _placementId is null || _profiles is not null && _selectedSex != PersonSex.Male) return;
         if (kind == InputKind.Child && _children is null || kind == InputKind.Spouse && _spouses is null) return;
         _rebindChild.Content = "重新绑定子女草稿"; _rebindChild.Visibility = Visibility.Collapsed; _inputKind = kind; if (kind == InputKind.Child) _draftSpouseRevision = _spouseRevision; ShowInput(kind == InputKind.Child);
@@ -550,6 +551,8 @@ public sealed partial class V1FirstRootWindow : Window
             if (previewChild && node.Placement == _draftId) { _draftLocation = new Point(item.X + 20, item.Y + 50); continue; }
             var visibleName = node.Name.Length == 0 ? "" : node.Name.StartsWith(_surname, StringComparison.Ordinal) ? node.Name[_surname.Length..] : node.Name;
             if (node.Original is ChildNode { PositionKind: ChildPositionKind.BirthReference }) visibleName += "（出嗣）";
+            if (node.Original is RootNode { IsBirthReference: true }) visibleName += "（出生引用）";
+            if (node.Original is RootNode { IsHeirPosition: true }) visibleName += "（已拆嗣位）";
             if (node.Original is ChildNode { PositionKind: ChildPositionKind.Succession }) visibleName += "（嗣）";
             if (node.Original is ChildNode { PositionKind: ChildPositionKind.Tiao }) visibleName += "（祧）";
             var card = new Border { Width = item.Width, Height = item.Height, Background = node.Person == _personId && node.Placement == _placementId ? Brushes.DarkOrange : Brushes.WhiteSmoke, BorderBrush = node.Name.Length == 0 ? Brushes.SlateGray : Brushes.Transparent, BorderThickness = node.Name.Length == 0 ? new Thickness(1) : new Thickness(0), Padding = new Thickness(4), Child = new TextBlock { Text = visibleName, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }, Tag = node.Original };
@@ -600,8 +603,8 @@ public sealed partial class V1FirstRootWindow : Window
                     _personId = node.Person; _placementId = node.Placement; UpdateSelection(); await RefreshFamilyDetailsAsync();
                 };
                 var special = node.Original is ChildNode { PositionKind: not ChildPositionKind.Ordinary };
-                var reference = node.Original is ChildNode { PositionKind: ChildPositionKind.BirthReference };
-                var detachedHeir = node.Original is RootNode && _childNodes.Any(x => x.PersonId == node.Person && x.PositionKind == ChildPositionKind.BirthReference);
+                var reference = node.Original is ChildNode { PositionKind: ChildPositionKind.BirthReference } or RootNode { IsBirthReference: true };
+                var detachedHeir = node.Original is RootNode { IsHeirPosition: true };
                 var addChild = new MenuItem { Header = "添加子女", IsEnabled = !reference }; addChild.Click += async (_, _) => { try { await BeginChildInputAsync(); } catch (Exception error) { _status.Text = $"无法打开子女草稿：{error.Message}"; } }; menu.Items.Add(addChild);
                 var addSibling = new MenuItem { Header = "添加兄弟姐妹", IsEnabled = node.Parent is not null && !special }; addSibling.Click += (_, _) => BeginSiblingInput(); menu.Items.Add(addSibling);
                 var addSpouse = new MenuItem { Header = "添加配偶", IsEnabled = !reference && node.Original is not ChildNode { PositionKind: ChildPositionKind.Tiao } }; addSpouse.Click += (_, _) => BeginFamilyInput(InputKind.Spouse); menu.Items.Add(addSpouse);
@@ -629,10 +632,10 @@ public sealed partial class V1FirstRootWindow : Window
                         attach.Click += async (_, _) => await BeginAttachAsync(node.Person, node.Placement);
                         menu.Items.Add(attach);
                     }
-                    if (node.Original is ChildNode { PositionKind: ChildPositionKind.Ordinary or ChildPositionKind.Succession } detachable && _orderSnapshots.TryGetValue(detachable.ParentPlacementId, out var detachGroup))
+                    if (node.Original is ChildNode { PositionKind: ChildPositionKind.Ordinary or ChildPositionKind.Succession or ChildPositionKind.BirthReference } detachable && _orderSnapshots.TryGetValue(detachable.ParentPlacementId, out var detachGroup))
                     {
                         var detach = new MenuItem { Header = "拆支" };
-                        detach.Click += async (_, _) => { if (_saving || HasPending || _profileDirty || _input is not null) return; _pendingDetach = new(Guid.NewGuid(), _genealogy, _lineage, detachable.PersonId, detachable.PlacementId, detachable.ParentPlacementId, detachGroup.Revision, detachGroup.Evidence); await SubmitBranchAsync(); };
+                        detach.Click += async (_, _) => { if (_saving || HasPending || _profileDirty || _input is not null) return; _pendingDetach = new(Guid.NewGuid(), _genealogy, _lineage, detachable.PersonId, detachable.PlacementId, detachable.ParentPlacementId, detachGroup.Revision, detachGroup.Evidence, detachable.PositionKind == ChildPositionKind.BirthReference, detachable.PositionKind == ChildPositionKind.BirthReference ? detachable.SuccessionId : null); await SubmitBranchAsync(); };
                         menu.Items.Add(detach);
                     }
                     var delete = new MenuItem { Header = node.Original is ChildNode { PositionKind: ChildPositionKind.Tiao } ? "删除祧子关系" : "删除此分支", IsEnabled = !reference };
@@ -847,6 +850,8 @@ public sealed partial class V1FirstRootWindow : Window
             var preview = await _branches.PreviewAttachAsync(_genealogy, _lineage, person, placement, target.PlacementId);
             if (_personId != person || _placementId != placement || _profileDirty || _input is not null || HasPending) { _status.Text = "选择或草稿已变化，请重新操作。"; return; }
             var text = $"挂接分支：{preview.SourceName}（共 {preview.PeopleCount} 人）\n新父亲：{preview.TargetName}\n原生父：{preview.OldFatherName ?? "未记录"}；原生母：{preview.OldMotherName ?? "未记录"}\n新生母：{preview.NewMotherName ?? "暂不记录"}\n首节点世代：第 {preview.OldGeneration} 世 → 第 {preview.NewGeneration} 世\n后代世代按相同差值调整，人物追加到目标同性别组末尾。\n\n确认挂接？";
+            if (preview.IsBirthReference) text = text.Replace("\n\n确认挂接？", "\n嗣位及嗣父母保持，后代继续由嗣位承接。\n\n确认挂接？");
+            else if (preview.HasTiao) text = text.Replace("\n\n确认挂接？", "\n祧位及祧父母保持，后代继续由原承接位置承接。\n\n确认挂接？");
             if (MessageBox.Show(this, text, "确认挂接影响", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) { _status.Text = "已取消挂接。"; return; }
             _pendingAttach = new(Guid.NewGuid(), _genealogy, _lineage, person, placement, target.PlacementId, preview.Evidence);
             await SubmitBranchAsync();
@@ -902,6 +907,7 @@ public sealed partial class V1FirstRootWindow : Window
                 if (!committed) { _pendingDetach = null; _pendingAttach = null; _pendingDelete = null; _pendingSpouseDelete = null; _pendingRootParents = null; _branchUnknown = false; _status.Text = $"操作未保存：{error.Message}。输入已保留，请核实后重试。"; return; }
             }
             _pendingDetach = null; _pendingAttach = null; _pendingDelete = null; _pendingSpouseDelete = null; _pendingRootParents = null; _branchUnknown = false; _profileDirty = false;
+            InvalidateSearch();
             if (wasDelete) ClearFocus();
             try { await ReloadCoreAsync(); _status.Text = "操作已保存并重新读取。"; }
             catch (Exception error) { _loadedOk = false; _status.Text = $"操作已保存，但读取失败：{error.Message}。请重新读取。"; }
@@ -1013,7 +1019,7 @@ public sealed partial class V1FirstRootWindow : Window
                 if (version != _detailsVersion || _personId != person || _placementId != placement) return;
                 _selectedSex = profile.Sex; UpdateButtons();
                 AddProfileEditor(profile, "姓名 / 性别");
-                if (_generations is not null && _rootNodes.Any(x => x.PersonId == person && x.PlacementId == placement))
+                if (_generations is not null && _rootNodes.Any(x => x.PersonId == person && x.PlacementId == placement && !x.IsBirthReference))
                 {
                     var editGeneration = new Button { Content = "更正世代", Margin = new Thickness(0, 6, 0, 0) };
                     _familyDetails.Children.Add(editGeneration);
@@ -1031,14 +1037,14 @@ public sealed partial class V1FirstRootWindow : Window
                     };
                 }
                 var currentRoot=_rootNodes.FirstOrDefault(x=>x.PersonId==person&&x.PlacementId==placement);
-                if(currentRoot is not null) { var editRoot=new Button {Content="修改首节点信息",Margin=new Thickness(0,6,0,0)}; _familyDetails.Children.Add(editRoot); editRoot.Click+=async(_,_)=>{if(_saving||HasPending||_profileDirty||_input is not null)return;var dialog=new V1RootEditDialog(_app,_genealogy,_lineage,currentRoot){Owner=this};if(dialog.ShowDialog()==true){try{await ReloadCoreAsync();}catch(Exception error){_status.Text=$"已保存，但重新读取失败：{error.Message}";}}}; }
+                if(currentRoot is { IsBirthReference: false }) { var editRoot=new Button {Content="修改首节点信息",Margin=new Thickness(0,6,0,0)}; _familyDetails.Children.Add(editRoot); editRoot.Click+=async(_,_)=>{if(_saving||HasPending||_profileDirty||_input is not null)return;var dialog=new V1RootEditDialog(_app,_genealogy,_lineage,currentRoot){Owner=this};if(dialog.ShowDialog()==true){try{await ReloadCoreAsync();}catch(Exception error){_status.Text=$"已保存，但重新读取失败：{error.Message}";}}}; }
                 if (currentRoot is not null && _branches is not null)
                 {
                     var parents = await _branches.ReadRootParentsAsync(_genealogy, _lineage, person, placement);
                     if (version != _detailsVersion || _personId != person || _placementId != placement) return;
                     if (parents.FatherName is not null || parents.MotherName is not null)
                         _familyDetails.Children.Add(new TextBlock { Text = $"生父：{parents.FatherName ?? "未记录"}\n生母：{parents.MotherName ?? "未记录"}", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) });
-                    var editParents = new Button { Content = "修改生父母", Margin = new Thickness(0, 6, 0, 0) };
+                    var editParents = new Button { Content = "修改生父母", IsEnabled = !currentRoot.IsBirthReference, Margin = new Thickness(0, 6, 0, 0) };
                     editParents.Click += (_, _) =>
                     {
                         if (_saving || HasPending || _profileDirty || _input is not null || _personId != person || _placementId != placement) return;
@@ -1088,7 +1094,7 @@ public sealed partial class V1FirstRootWindow : Window
             var child = _childNodes.FirstOrDefault(x => x.PersonId == person && x.PlacementId == placement);
             if (child is null)
             {
-                if (_succession is not null && _childNodes.Any(x => x.PersonId == person && x.PositionKind == ChildPositionKind.BirthReference))
+                if (_succession is not null && _rootNodes.Any(x => x.PersonId == person && x.PlacementId == placement && x.IsHeirPosition))
                 {
                     var info = await _succession.ReadAsync(_genealogy, _lineage, placement);
                     if (version != _detailsVersion || _personId != person || _placementId != placement) return;
@@ -1106,6 +1112,7 @@ public sealed partial class V1FirstRootWindow : Window
             {
                 var info = await _tiao.ReadAsync(_genealogy, _lineage, placement) ?? throw new InvalidOperationException("祧继关系不存在。");
                 if (version != _detailsVersion || _personId != person || _placementId != placement) return;
+                _familyDetails.Children.Add(new TextBlock { Text = "生父：" + (info.BirthFatherName ?? "未记录"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
                 var names = info.Candidates.Where(x => info.MotherIds.Contains(x.PersonId)).Select(x => x.Name).ToArray();
                 _familyDetails.Children.Add(new TextBlock { Text = "祧母：" + (names.Length == 0 ? "未记录" : string.Join("、", names)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
                 var edit = new Button { Content = "修改祧母", Margin = new Thickness(0, 8, 0, 0) };
@@ -1191,16 +1198,25 @@ public sealed partial class V1FirstRootWindow : Window
     private void Select(RootNode node) { _personId = node.PersonId; _placementId = node.PlacementId; _details.Text = $"姓名：{(node.Name.Length == 0 ? "（未填写姓名）" : node.Name)}"; foreach (var card in _canvas.Children.OfType<Border>()) if (card.Tag is RootNode value) card.Background = value.PersonId == _personId && value.PlacementId == _placementId ? Brushes.DarkOrange : Brushes.WhiteSmoke; }
     private void ClearFocus() { _detailsVersion++; _personId = null; _placementId = null; _selectedSex = null; _visibleSpouses = Array.Empty<SpouseNode>(); _details.Text = "未选中人物"; _familyDetails.Children.Clear(); RenderCanvas(); UpdateButtons(); }
     private void CancelInput() { if (_input is null || _expansionBusy || _pendingExpansion is not null) return; if (_inputHost is not null) _canvas.Children.Remove(_inputHost); if (_generationInput is not null) _canvas.Children.Remove(_generationInput); if (_generationLabel is not null) _canvas.Children.Remove(_generationLabel); _generationInput = null; _generationLabel = null; _inputHost = null; _input = null; _siblingDraft = null; _rebindChild.Visibility = Visibility.Collapsed; RenderCanvas(); _status.Text = "已取消输入，未创建人物。"; }
-    private void UpdateButtons() { _create.IsEnabled = _loadedOk && !_saving && !_hasRoot && !HasPending; _reload.IsEnabled = !_saving && !HasPending && !_profileDirty; var ready = _loadedOk && !_saving && !HasPending && !_profileDirty && _input is null && _personId is not null && _placementId is not null; var selected = _childNodes.FirstOrDefault(x => x.PersonId == _personId && x.PlacementId == _placementId); var canAdd = ready && (_profiles is null || _selectedSex == PersonSex.Male) && selected?.PositionKind != ChildPositionKind.BirthReference; _addChild.IsEnabled = canAdd && _children is not null; _addSibling.IsEnabled = ready && _children is not null && selected is { PositionKind: ChildPositionKind.Ordinary }; _addSpouse.IsEnabled = canAdd && _spouses is not null && selected?.PositionKind != ChildPositionKind.Tiao; _retry.Visibility = _uncertain || _branchUnknown || _successionUnknown || _pendingChildOrder is not null || _pendingTiao is not null || _pendingTiaoMothers is not null ? Visibility.Visible : Visibility.Collapsed; _retry.IsEnabled = !_saving; _abandonOrder.Visibility = _pendingChildOrder is not null && !_childOrderUnknown || (_pendingTiao is not null || _pendingTiaoMothers is not null) && !_tiaoUnknown ? Visibility.Visible : Visibility.Collapsed; _abandonOrder.Content = _pendingTiao is not null || _pendingTiaoMothers is not null ? "放弃承祧操作" : "放弃排行调整"; _abandonOrder.IsEnabled=!_saving; }
+    private void UpdateButtons() { _create.IsEnabled = _loadedOk && !_saving && !_hasRoot && !HasPending; _reload.IsEnabled = !_saving && !HasPending && !_profileDirty; var ready = _loadedOk && !_saving && !HasPending && !_profileDirty && _input is null && _personId is not null && _placementId is not null; var selected = _childNodes.FirstOrDefault(x => x.PersonId == _personId && x.PlacementId == _placementId); var canAdd = ready && (_profiles is null || _selectedSex == PersonSex.Male) && selected?.PositionKind != ChildPositionKind.BirthReference && !_rootNodes.Any(x => x.IsBirthReference && x.PersonId == _personId && x.PlacementId == _placementId); _addChild.IsEnabled = canAdd && _children is not null; _addSibling.IsEnabled = ready && _children is not null && selected is { PositionKind: ChildPositionKind.Ordinary }; _addSpouse.IsEnabled = canAdd && _spouses is not null && selected?.PositionKind != ChildPositionKind.Tiao; _retry.Visibility = _uncertain || _branchUnknown || _successionUnknown || _pendingChildOrder is not null || _pendingTiao is not null || _pendingTiaoMothers is not null ? Visibility.Visible : Visibility.Collapsed; _retry.IsEnabled = !_saving; _abandonOrder.Visibility = _pendingChildOrder is not null && !_childOrderUnknown || (_pendingTiao is not null || _pendingTiaoMothers is not null) && !_tiaoUnknown ? Visibility.Visible : Visibility.Collapsed; _abandonOrder.Content = _pendingTiao is not null || _pendingTiaoMothers is not null ? "放弃承祧操作" : "放弃排行调整"; _abandonOrder.IsEnabled=!_saving; }
     internal bool CanCloseForOwner() { if (!_saving && !HasPending && _input is null && !_profileDirty) return true; _status.Text = _uncertain || _childOrderUnknown || _branchUnknown || _successionUnknown || _tiaoUnknown ? "保存结果尚未确认，请重试以保留输入。" : "请先完成或取消当前输入。"; return false; }
 
     internal Task ReadyForTest => _ready.Task;
+    internal Button AddChildButtonForTest => _addChild;
+    internal Task RetryBranchForTest() => SubmitBranchAsync();
     internal Task SwitchLineageForTest(Guid id) => SwitchLineageAsync(id);
     internal async Task DetachForTest(Guid person, Guid placement)
     {
         var node = _childNodes.Single(x => x.PersonId == person && x.PlacementId == placement); var snapshot = _orderSnapshots[node.ParentPlacementId];
         _personId = person; _placementId = placement;
-        _pendingDetach = new(Guid.NewGuid(), _genealogy, _lineage, person, placement, node.ParentPlacementId, snapshot.Revision, snapshot.Evidence);
+        _pendingDetach = new(Guid.NewGuid(), _genealogy, _lineage, person, placement, node.ParentPlacementId, snapshot.Revision, snapshot.Evidence, node.PositionKind == ChildPositionKind.BirthReference, node.PositionKind == ChildPositionKind.BirthReference ? node.SuccessionId : null);
+        await SubmitBranchAsync();
+    }
+    internal async Task AttachForTest(Guid person, Guid placement, Guid target)
+    {
+        var preview = await _branches!.PreviewAttachAsync(_genealogy, _lineage, person, placement, target);
+        _personId = person; _placementId = placement;
+        _pendingAttach = new(Guid.NewGuid(), _genealogy, _lineage, person, placement, target, preview.Evidence);
         await SubmitBranchAsync();
     }
     internal async Task DeleteBranchForTest(Guid person, Guid placement)

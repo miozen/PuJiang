@@ -17,16 +17,17 @@ public sealed class IsolatedSuccessionStore(IsolatedTestDatabase database) : ISu
         var source=places.SingleOrDefault(x=>x.Id==birthId && x.PersonId==childId) ?? throw new InvalidOperationException("来源位置无效，请先核实。");
         var detached=existing.SingleOrDefault(x=>x.ChildId==childId && x.HeirPlacementId==source.Id && source.ParentPlacementId==null);
         var birth=detached is null ? source : places.Single(x=>x.Id==detached.BirthPlacementId && x.PersonId==childId);
-        if(birth.ParentPlacementId is null) throw new InvalidOperationException("来源出生位置无效，请先核实。");
+        if(birth.ParentPlacementId is null && detached is null) throw new InvalidOperationException("来源出生位置无效，请先核实。");
         var target=places.SingleOrDefault(x=>x.Id==targetId) ?? throw new InvalidOperationException("嗣父位置已失效。");
         var child=people.Single(x=>x.Id==childId); var father=people.Single(x=>x.Id==target.PersonId);
         if (child.Sex is not (PersonSex.Male or PersonSex.Female) || father.Sex!=PersonSex.Male || child.ExplicitGeneration is null or <=0 || father.ExplicitGeneration is null or <=0) throw new InvalidOperationException("人物、嗣父角色或世代无效，请先核实。");
         if (places.Count(x=>x.PersonId==childId)!=(detached is null?1:2) || places.Count(x=>x.PersonId==father.Id)!=1 || existing.Any(x=>(x.ChildId==childId && x.Id!=detached?.Id) || x.ChildId==father.Id)) throw new InvalidOperationException("已有多位置或嗣继的情况不在本批，请先核实。");
-        var birthParent=places.Single(x=>x.Id==birth.ParentPlacementId);
-        if (target.Id==birthParent.Id) throw new InvalidOperationException("该人物已在目标父位置下，请选择其他嗣父位置。");
-        if (existing.Any(x=>x.ChildId==birthParent.PersonId)) throw new InvalidOperationException("来源父位置涉及其他嗣继，暂不属于单一承嗣范围。");
-        if (people.Single(x=>x.Id==birthParent.PersonId).Sex != PersonSex.Male) throw new InvalidOperationException("原生父角色资料不一致，请先核实。");
-        if(!parents.Any(x=>x.ChildId==childId && x.ParentId==birthParent.PersonId && x.Role==ParentRole.Father)) throw new InvalidOperationException("出生位置与生父关系不一致。");
+        var birthFather=parents.SingleOrDefault(x=>x.ChildId==childId && x.Role==ParentRole.Father) ?? throw new InvalidOperationException("原生父资料缺失，请先核实。");
+        var birthParent=birth.ParentPlacementId is Guid birthParentId ? places.Single(x=>x.Id==birthParentId) : null;
+        if (target.PersonId==birthFather.ParentId) throw new InvalidOperationException("该人物已在目标父位置下，请选择其他嗣父位置。");
+        if (existing.Any(x=>x.ChildId==birthFather.ParentId)) throw new InvalidOperationException("来源父位置涉及其他嗣继，暂不属于单一承嗣范围。");
+        if (people.Single(x=>x.Id==birthFather.ParentId).Sex != PersonSex.Male) throw new InvalidOperationException("原生父角色资料不一致，请先核实。");
+        if(birthParent is not null && birthParent.PersonId!=birthFather.ParentId) throw new InvalidOperationException("出生位置与生父关系不一致。");
         if(child.MotherExplicitlyCleared && parents.Any(x=>x.ChildId==childId && x.Role==ParentRole.Mother)) throw new InvalidOperationException("生母清空状态与原关系不一致，请先核实。");
         var branch=new HashSet<Guid>{source.Id};var q=new Queue<Guid>();q.Enqueue(source.Id);
         while(q.TryDequeue(out var p)) foreach(var c in places.Where(x=>x.ParentPlacementId==p)) { if(!branch.Add(c.Id)) throw new InvalidOperationException("位置存在循环。");q.Enqueue(c.Id); }
@@ -45,7 +46,7 @@ public sealed class IsolatedSuccessionStore(IsolatedTestDatabase database) : ISu
             if(parents.Any(x=>x.ParentId==p.PersonId && x.Role==ParentRole.Father && !places.Any(c=>c.PersonId==x.ChildId && c.ParentPlacementId==p.Id))) throw new InvalidOperationException("分支有范围外后代关系，请先核实。");
         }
         var targetGroup=await IsolatedChildOrderStore.Load(db,g,l,targetId,ct);
-        var birthGroup=await IsolatedChildOrderStore.Load(db,g,l,birth.ParentPlacementId!.Value,ct);
+        var birthGroup=birth.ParentPlacementId is Guid parentPlace ? await IsolatedChildOrderStore.Load(db,g,l,parentPlace,ct) : (Revision: 0L, Items: new List<(Placement Place, Person Person)>());
         foreach(var parent in places.Where(x=>branch.Contains(x.Id)).Select(x=>x.Id))
             if(places.Any(x=>x.ParentPlacementId==parent)) await IsolatedChildOrderStore.Load(db,g,l,parent,ct);
         var (spouseGroup, spouses)=await SpouseOrderQueries.Read(db,l,father.Id,ct);
@@ -62,7 +63,7 @@ public sealed class IsolatedSuccessionStore(IsolatedTestDatabase database) : ISu
     public async Task<SuccessionPreview> PreviewAsync(Guid g,Guid l,Guid child,Guid birth,Guid target,CancellationToken ct)
     {
         await using var db=database.OpenContext();await using var tx=await db.Database.BeginTransactionAsync(ct);var s=await Load(db,g,l,child,birth,target,ct);
-        var parent=s.Places.Single(x=>x.Id==s.Birth.ParentPlacementId);var result=new SuccessionPreview(s.Child.Name,s.People.Single(x=>x.Id==parent.PersonId).Name,s.HeirFather.Name,s.Mother?.Name,s.Branch.Count-1,s.Evidence);await tx.CommitAsync(ct);return result;
+        var parent=s.Parents.Single(x=>x.ChildId==s.Child.Id && x.Role==ParentRole.Father);var result=new SuccessionPreview(s.Child.Name,s.People.Single(x=>x.Id==parent.ParentId).Name,s.HeirFather.Name,s.Mother?.Name,s.Branch.Count-1,s.Evidence);await tx.CommitAsync(ct);return result;
     }
     public async Task<bool> HasReceiptAsync(Guid id,CancellationToken ct) {await using var db=database.OpenContext();return await db.ChildOrderReceipts.AsNoTracking().AnyAsync(x=>x.OperationId==id && x.Payload.StartsWith("succession:"),ct);}
     private static async Task<string> MotherEvidence(V1Context db, Succession relation, CancellationToken ct)

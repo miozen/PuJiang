@@ -3,7 +3,7 @@ namespace PuJiang.V1.Application;
 public enum RootNameMode { Named = 1, Empty = 2 }
 public sealed record AddFirstRoot(Guid OperationId, Guid GenealogyId, Guid LineageId, RootNameMode NameMode, string Name, int? Generation = null, string Title = "", string Notes = "");
 public sealed record RootCreated(Guid PersonId, Guid PlacementId, bool Replayed);
-public sealed record RootNode(Guid PersonId, Guid PlacementId, string Name, int? Generation = null, string Title = "", string Notes = "");
+public sealed record RootNode(Guid PersonId, Guid PlacementId, string Name, int? Generation = null, string Title = "", string Notes = "", bool IsBirthReference = false, bool IsHeirPosition = false);
 public sealed record UpdateRootDetails(Guid OperationId, Guid GenealogyId, Guid LineageId, Guid PersonId, Guid PlacementId, int? Generation, string Title, string Notes, int? ExpectedGeneration, string ExpectedTitle, string ExpectedNotes);
 public sealed record RootProjection(Guid GenealogyId, Guid LineageId, IReadOnlyList<RootNode> Nodes);
 

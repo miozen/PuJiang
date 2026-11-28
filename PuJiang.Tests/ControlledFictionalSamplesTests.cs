@@ -16,6 +16,85 @@ public sealed class ControlledSampleCollection;
 public sealed class ControlledFictionalSamplesTests
 {
     [Fact]
+    public async Task Detached_birth_reference_can_persist_without_moving_heir_descendants()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "PuJiang-d045-feasibility-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
+        var previous = Environment.GetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT"); Environment.SetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT", root);
+        try
+        {
+            var sample = await ControlledFictionalSamples.CreateAsync(); var g = sample.GenealogyId; var l = sample.LineageId;
+            var roots = new FirstRootApplication(new IsolatedFirstRootStore(sample.Database)); var children = new ChildApplication(new IsolatedChildStore(sample.Database));
+            var father = await roots.ExecuteAsync(new(Guid.NewGuid(), g, l, RootNameMode.Named, "虚构生父", 1));
+            var child = await children.ExecuteAsync(new(Guid.NewGuid(), g, l, father.PersonId, father.PlacementId, RootNameMode.Named, "虚构子", 0, 2, 1));
+            var grandson = await children.ExecuteAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, RootNameMode.Named, "虚构后代", 0, 3, 2));
+            var heirFather = Guid.NewGuid(); var heirPlace = Guid.NewGuid();
+            await using (var c = sample.Database.OpenContext()) { var p = new Person(heirFather, l, "虚构嗣父", PersonSex.Male); p.SetGeneration(1); c.People.Add(p); c.Placements.Add(new Placement(heirPlace, l, heirFather)); await c.SaveChangesAsync(); }
+            var succession = new SuccessionApplication(new IsolatedSuccessionStore(sample.Database)); var preview = await succession.PreviewAsync(g, l, child.PersonId, child.PlacementId, heirPlace);
+            var created = await succession.CreateAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, heirPlace, preview.Evidence));
+            var newFather = Guid.NewGuid(); var newFatherPlace = Guid.NewGuid();
+            await using (var c = sample.Database.OpenContext()) { var p = new Person(newFather, l, "虚构新生父", PersonSex.Male); p.SetGeneration(3); c.People.Add(p); c.Placements.Add(new Placement(newFatherPlace, l, newFather)); await c.SaveChangesAsync(); }
+            var order = await new ChildOrderApplication(new IsolatedChildOrderStore(sample.Database)).ReadAsync(g, l, father.PlacementId);
+            var branches = new BranchApplication(new IsolatedBranchStore(sample.Database));
+            await branches.DetachAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, father.PlacementId, order.Revision, order.Evidence, ExpectedBirthReference: true, ExpectedSuccessionId: created.SuccessionId));
+            var heirOrder = await new ChildOrderApplication(new IsolatedChildOrderStore(sample.Database)).ReadAsync(g, l, heirPlace);
+            await branches.DetachAsync(new(Guid.NewGuid(), g, l, child.PersonId, created.HeirPlacementId, heirPlace, heirOrder.Revision, heirOrder.Evidence));
+            var heirReattach = await succession.PreviewAsync(g, l, child.PersonId, created.HeirPlacementId, heirPlace);
+            await succession.CreateAsync(new(Guid.NewGuid(), g, l, child.PersonId, created.HeirPlacementId, heirPlace, heirReattach.Evidence));
+            var path = sample.Database.DatabasePath; sample.Database.Dispose();
+            var reopened = await ControlledFictionalSamples.OpenLatestOrCreateAsync();
+            try
+            {
+                Assert.Equal(path, reopened.Database.DatabasePath);
+                await using var c = reopened.Database.OpenContext();
+                Assert.Null((await c.Placements.SingleAsync(x => x.Id == child.PlacementId)).ParentPlacementId);
+                Assert.Equal(created.HeirPlacementId, (await c.Placements.SingleAsync(x => x.Id == grandson.PlacementId)).ParentPlacementId);
+                Assert.True(await c.BiologicalParents.AnyAsync(x => x.ChildId == child.PersonId && x.ParentId == father.PersonId && x.Role == ParentRole.Father));
+                var relation = await c.Successions.SingleAsync(x => x.ChildId == child.PersonId);
+                Assert.Equal(child.PlacementId, relation.BirthPlacementId); Assert.Equal(created.HeirPlacementId, relation.HeirPlacementId);
+                Assert.Empty(await c.Placements.Where(x => x.ParentPlacementId == child.PlacementId).ToListAsync());
+                var rootNodes = (await new FirstRootApplication(new IsolatedFirstRootStore(reopened.Database)).ReadAsync(g, l)).Nodes;
+                Assert.True(Assert.Single(rootNodes, x => x.PlacementId == child.PlacementId).IsBirthReference);
+                var reopenedBranches = new BranchApplication(new IsolatedBranchStore(reopened.Database));
+                var attach = await reopenedBranches.PreviewAttachAsync(g, l, child.PersonId, child.PlacementId, newFatherPlace);
+                await using (var stale = reopened.Database.OpenContext()) { (await stale.People.SingleAsync(x => x.Id == newFather)).SetGeneration(4); await stale.SaveChangesAsync(); }
+                await Assert.ThrowsAsync<InvalidOperationException>(() => reopenedBranches.AttachAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, newFatherPlace, attach.Evidence)));
+                await using (var restore = reopened.Database.OpenContext()) { (await restore.People.SingleAsync(x => x.Id == newFather)).SetGeneration(3); await restore.SaveChangesAsync(); }
+                attach = await reopenedBranches.PreviewAttachAsync(g, l, child.PersonId, child.PlacementId, newFatherPlace);
+                var operation = new AttachBranch(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, newFatherPlace, attach.Evidence);
+                await using (var failure = reopened.Database.OpenContext()) await failure.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailBirthAttach BEFORE INSERT ON ChildOrderReceipts BEGIN SELECT RAISE(ABORT, 'injected'); END");
+                await Assert.ThrowsAnyAsync<Exception>(() => reopenedBranches.AttachAsync(operation));
+                await using (var rollback = reopened.Database.OpenContext())
+                {
+                    Assert.Null((await rollback.Placements.SingleAsync(x => x.Id == child.PlacementId)).ParentPlacementId);
+                    Assert.Equal(father.PersonId, (await rollback.BiologicalParents.SingleAsync(x => x.ChildId == child.PersonId && x.Role == ParentRole.Father)).ParentId);
+                    Assert.Equal(2, (await rollback.People.SingleAsync(x => x.Id == child.PersonId)).ExplicitGeneration);
+                    await rollback.Database.ExecuteSqlRawAsync("DROP TRIGGER FailBirthAttach");
+                }
+                await reopenedBranches.AttachAsync(operation); await reopenedBranches.AttachAsync(operation);
+                await using var after = reopened.Database.OpenContext();
+                Assert.Equal(newFatherPlace, (await after.Placements.SingleAsync(x => x.Id == child.PlacementId)).ParentPlacementId);
+                Assert.Equal(created.HeirPlacementId, (await after.Placements.SingleAsync(x => x.Id == grandson.PlacementId)).ParentPlacementId);
+                Assert.Equal(newFather, (await after.BiologicalParents.SingleAsync(x => x.ChildId == child.PersonId && x.Role == ParentRole.Father)).ParentId);
+                Assert.Equal(4, (await after.People.SingleAsync(x => x.Id == child.PersonId)).ExplicitGeneration);
+                Assert.Equal(5, (await after.People.SingleAsync(x => x.Id == grandson.PersonId)).ExplicitGeneration);
+                Assert.Equal("虚构新生父", (await new SuccessionApplication(new IsolatedSuccessionStore(reopened.Database)).ReadAsync(g, l, created.HeirPlacementId))!.BirthFatherName);
+            }
+            finally { reopened.Database.Dispose(); }
+            var reopenedAfterAttach = await ControlledFictionalSamples.OpenLatestOrCreateAsync();
+            try
+            {
+                Assert.Equal(path, reopenedAfterAttach.Database.DatabasePath);
+                var projected = await new ChildApplication(new IsolatedChildStore(reopenedAfterAttach.Database)).ReadAsync(g, l);
+                Assert.Contains(projected, x => x.PlacementId == child.PlacementId && x.ParentPlacementId == newFatherPlace && x.PositionKind == ChildPositionKind.BirthReference);
+                Assert.Contains(projected, x => x.PlacementId == grandson.PlacementId && x.ParentPlacementId == created.HeirPlacementId);
+                Assert.Equal("虚构新生父", (await new SuccessionApplication(new IsolatedSuccessionStore(reopenedAfterAttach.Database)).ReadAsync(g, l, created.HeirPlacementId))!.BirthFatherName);
+            }
+            finally { reopenedAfterAttach.Database.Dispose(); }
+        }
+        finally { Environment.SetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT", previous); }
+    }
+
+    [Fact]
     public async Task Detached_tiao_branch_remains_attachable_after_file_reopen()
     {
         var root=Path.Combine(Path.GetTempPath(),"PuJiang-tiao-reopen-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);var previous=Environment.GetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT");Environment.SetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT",root);
@@ -26,7 +105,7 @@ public sealed class ControlledFictionalSamplesTests
             await using(var c=sample.Database.OpenContext()){var a=new Person(target,l,"冯祧父",PersonSex.Male);a.SetGeneration(1);var b=new Person(next,l,"冯新父",PersonSex.Male);b.SetGeneration(1);c.People.AddRange(a,b);c.Placements.AddRange(new Placement(tp,l,target),new Placement(np,l,next));await c.SaveChangesAsync();}
             var tiao=new TiaoApplication(new IsolatedTiaoStore(sample.Database));var preview=await tiao.PreviewAsync(g,l,child.PersonId,child.PlacementId,tp);var created=await tiao.CreateAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,tp,Array.Empty<Guid>(),preview.Evidence));
             var rank=await new ChildOrderApplication(new IsolatedChildOrderStore(sample.Database)).ReadAsync(g,l,father.PlacementId);await new BranchApplication(new IsolatedBranchStore(sample.Database)).DetachAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,father.PlacementId,rank.Revision,rank.Evidence));
-            var path=sample.Database.DatabasePath;sample.Database.Dispose();var reopened=await ControlledFictionalSamples.OpenLatestOrCreateAsync();try{Assert.Equal(path,reopened.Database.DatabasePath);var branches=new BranchApplication(new IsolatedBranchStore(reopened.Database));var attach=await branches.PreviewAttachAsync(g,l,child.PersonId,child.PlacementId,np);await branches.AttachAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,np,attach.Evidence));var reread=await new TiaoApplication(new IsolatedTiaoStore(reopened.Database)).ReadAsync(g,l,created.PlacementId);Assert.NotNull(reread);Assert.Equal(child.PersonId,reread.ChildId);Assert.Equal(child.PlacementId,reread.SourcePlacementId);}finally{reopened.Database.Dispose();}
+            var path=sample.Database.DatabasePath;sample.Database.Dispose();var reopened=await ControlledFictionalSamples.OpenLatestOrCreateAsync();try{Assert.Equal(path,reopened.Database.DatabasePath);var branches=new BranchApplication(new IsolatedBranchStore(reopened.Database));var attach=await branches.PreviewAttachAsync(g,l,child.PersonId,child.PlacementId,np);await branches.AttachAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,np,attach.Evidence));var reread=await new TiaoApplication(new IsolatedTiaoStore(reopened.Database)).ReadAsync(g,l,created.PlacementId);Assert.NotNull(reread);Assert.Equal(child.PersonId,reread.ChildId);Assert.Equal(child.PlacementId,reread.SourcePlacementId);Assert.Equal("冯新父",reread.BirthFatherName);}finally{reopened.Database.Dispose();}
         }
         finally{Environment.SetEnvironmentVariable("PUJIANG_TEST_DATA_ROOT",previous);}
     }
