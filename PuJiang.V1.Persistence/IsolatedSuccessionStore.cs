@@ -22,18 +22,22 @@ public sealed class IsolatedSuccessionStore(IsolatedTestDatabase database) : ISu
         if(birth.ParentPlacementId is null && detached is null) throw new InvalidOperationException("来源出生位置无效，请先核实。");
         var target=places.SingleOrDefault(x=>x.Id==targetId) ?? throw new InvalidOperationException("嗣父位置已失效。");
         var child=people.Single(x=>x.Id==childId); var father=people.Single(x=>x.Id==target.PersonId);
-        if (child.Sex is not (PersonSex.Male or PersonSex.Female) || father.Sex!=PersonSex.Male || child.ExplicitGeneration is null or <=0 || father.ExplicitGeneration is null or <=0) throw new InvalidOperationException("人物、嗣父角色或世代无效，请先核实。");
-        if (places.Count(x=>x.PersonId==childId)!=(detached is null?1:tiao is null?2:3) || places.Count(x=>x.PersonId==father.Id)!=1 || existing.Any(x=>(x.ChildId==childId && x.Id!=detached?.Id) || x.ChildId==father.Id) || tiaos.Any(x=>x.ChildId==childId && x.Id!=tiao?.Id || x.ChildId==father.Id) || tiao is not null && (tiao.FatherId==father.Id || !places.Any(x=>x.Id==tiao.TiaoPlacementId && x.PersonId==childId && x.ParentPlacementId==tiao.FatherPlacementId))) throw new InvalidOperationException("已有多位置或嗣继的情况不在本批，请先核实。");
+        if (child.Sex is not (PersonSex.Male or PersonSex.Female) || child.ExplicitGeneration is null or <=0) throw new InvalidOperationException("来源人物或世代无效，请先核实。");
+        if (father.Sex!=PersonSex.Male) throw AttachCandidateRejection.Create("father_role", "嗣父须为男性。");
+        if (father.ExplicitGeneration is null or <=0) throw AttachCandidateRejection.Create("father_generation", "嗣父世代未记录或无效。");
+        if (places.Count(x=>x.PersonId==childId)!=(detached is null?1:tiao is null?2:3) || existing.Any(x=>x.ChildId==childId && x.Id!=detached?.Id) || tiaos.Any(x=>x.ChildId==childId && x.Id!=tiao?.Id) || tiao is not null && !places.Any(x=>x.Id==tiao.TiaoPlacementId && x.PersonId==childId && x.ParentPlacementId==tiao.FatherPlacementId)) throw new InvalidOperationException("来源多位置或嗣继情况不在本批，请先核实。");
+        if (places.Count(x=>x.PersonId==father.Id)!=1 || existing.Any(x=>x.ChildId==father.Id) || tiaos.Any(x=>x.ChildId==father.Id)) throw AttachCandidateRejection.Create("multiple_positions", "嗣父特殊位置不在本批范围。");
+        if (tiao is not null && tiao.FatherId==father.Id) throw AttachCandidateRejection.Create("tiao_father", "该人物已是祧父，不能作为嗣父。");
         var birthFather=parents.SingleOrDefault(x=>x.ChildId==childId && x.Role==ParentRole.Father) ?? throw new InvalidOperationException("原生父资料缺失，请先核实。");
         var birthParent=birth.ParentPlacementId is Guid birthParentId ? places.Single(x=>x.Id==birthParentId) : null;
-        if (target.PersonId==birthFather.ParentId) throw new InvalidOperationException("该人物已在目标父位置下，请选择其他嗣父位置。");
+        if (target.PersonId==birthFather.ParentId) throw AttachCandidateRejection.Create("birth_father", "该人物已在生父位置下，请选择其他嗣父位置。");
         if (existing.Any(x=>x.ChildId==birthFather.ParentId)) throw new InvalidOperationException("来源父位置涉及其他嗣继，暂不属于单一承嗣范围。");
         if (people.Single(x=>x.Id==birthFather.ParentId).Sex != PersonSex.Male) throw new InvalidOperationException("原生父角色资料不一致，请先核实。");
         if(birthParent is not null && birthParent.PersonId!=birthFather.ParentId) throw new InvalidOperationException("出生位置与生父关系不一致。");
         if(child.MotherExplicitlyCleared && parents.Any(x=>x.ChildId==childId && x.Role==ParentRole.Mother)) throw new InvalidOperationException("生母清空状态与原关系不一致，请先核实。");
         var branch=new HashSet<Guid>{source.Id};var q=new Queue<Guid>();q.Enqueue(source.Id);
         while(q.TryDequeue(out var p)) foreach(var c in places.Where(x=>x.ParentPlacementId==p)) { if(!branch.Add(c.Id)) throw new InvalidOperationException("位置存在循环。");q.Enqueue(c.Id); }
-        if(branch.Contains(targetId)) throw new InvalidOperationException("不能挂接到本人或后代。");
+        if(branch.Contains(targetId)) throw AttachCandidateRejection.Create("branch_cycle", "不能挂接到本人或后代。");
         var branchPeople=places.Where(x=>branch.Contains(x.Id)).Select(x=>x.PersonId).ToArray();
         if(branchPeople.Distinct().Count()!=branchPeople.Length || places.Any(x=>branchPeople.Contains(x.PersonId) && !branch.Contains(x.Id) && (detached is null || x.PersonId!=childId || x.Id!=birth.Id && x.Id!=tiao?.TiaoPlacementId)) || existing.Any(x=>branchPeople.Contains(x.ChildId) && x.Id!=detached?.Id) || tiaos.Any(x=>branchPeople.Contains(x.ChildId) && x.Id!=tiao?.Id)) throw new InvalidOperationException("分支涉及多位置或其他嗣继，本批暂不支持。");
         foreach(var p in places.Where(x=>branch.Contains(x.Id)))

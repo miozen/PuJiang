@@ -30,7 +30,8 @@ public sealed class BranchApplication(IBranchStore store)
 {
     public Task<AttachPreview> PreviewAttachAsync(Guid g, Guid l, Guid person, Guid place, Guid target, CancellationToken ct = default)
     {
-        if (g == Guid.Empty || l == Guid.Empty || person == Guid.Empty || place == Guid.Empty || target == Guid.Empty || place == target) throw new ArgumentException("挂接目标无效。");
+        if (g == Guid.Empty || l == Guid.Empty || person == Guid.Empty || place == Guid.Empty || target == Guid.Empty) throw new ArgumentException("挂接目标无效。");
+        if (place == target) throw AttachCandidateRejection.InvalidArgument("self", "不能挂接到本人位置。");
         return store.PreviewAttachAsync(g, l, person, place, target, ct);
     }
     public Task AttachAsync(AttachBranch command, CancellationToken ct = default)

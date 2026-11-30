@@ -9,6 +9,7 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
 {
     internal Func<Task>? AfterAttachCommitForTest { get; set; }
     internal Func<Task>? BeforeAttachReceiptForTest { get; set; }
+    internal Func<Task>? BeforeAttachPreviewForTest { get; set; }
     internal Func<Task>? AfterDeleteCommitForTest { get; set; }
     private sealed record AttachState(Snapshot Snapshot, Person Source, Person Target, Person? Mother, int Generation, string Evidence);
     private static async Task<AttachState> LoadAttach(V1Context db, Guid g, Guid l, Guid person, Guid place, Guid targetPlace, CancellationToken ct)
@@ -16,16 +17,18 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
         var isDetachedBirth = await db.Successions.AnyAsync(x => x.LineageId == l && x.ChildId == person && x.BirthPlacementId == place, ct);
         var s = await LoadSnapshot(db, g, l, person, place, ct, allowTiao: true, allowHeirBirth: isDetachedBirth);
         if (s.Tiao is not null && s.Tiao.SourcePlacementId != place && !(s.Heir is not null && s.Heir.BirthPlacementId == place && s.Tiao.SourcePlacementId == s.Heir.HeirPlacementId)) throw new InvalidOperationException("请选择祧子的原承接分支挂接。");
-        if (s.Tiao is not null && s.Tiao.FatherPlacementId == targetPlace) throw new InvalidOperationException("该父位置已有同一人物的祧位，请选择其他新父位置。");
+        if (s.Tiao is not null && s.Tiao.FatherPlacementId == targetPlace) throw AttachCandidateRejection.Create("existing_tiao", "该父位置已有同一人物的祧位，请选择其他新父位置。");
         if (s.ParentPlacementId is not null) throw new InvalidOperationException("请先将分支拆出，再挂接。");
         var targetPosition = s.Places.SingleOrDefault(x => x.Id == targetPlace) ?? throw new InvalidOperationException("目标位置已失效。");
-        if (s.BranchPlaceIds.Contains(targetPlace)) throw new InvalidOperationException("不能挂接到本分支或其后代。");
+        if (s.BranchPlaceIds.Contains(targetPlace)) throw AttachCandidateRejection.Create("branch_cycle", "不能挂接到本分支或其后代。");
         var source = s.People.Single(x => x.Id == person);
         var target = s.People.Single(x => x.Id == targetPosition.PersonId);
-        if (target.Sex != PersonSex.Male || source.Sex is not (PersonSex.Male or PersonSex.Female) || target.ExplicitGeneration is null or <= 0 || source.ExplicitGeneration is null or <= 0) throw new InvalidOperationException("目标父亲或分支资料不符合普通挂接条件。");
-        if (s.Places.Count(x => x.PersonId == target.Id) != 1) throw new InvalidOperationException("目标多位置暂不支持。");
+        if (source.Sex is not (PersonSex.Male or PersonSex.Female) || source.ExplicitGeneration is null or <= 0) throw new InvalidOperationException("分支资料不符合普通挂接条件。");
+        if (target.Sex != PersonSex.Male) throw AttachCandidateRejection.Create("father_role", "目标须为男性。");
+        if (target.ExplicitGeneration is null or <= 0) throw AttachCandidateRejection.Create("father_generation", "目标世代未记录或无效。");
+        if (s.Places.Count(x => x.PersonId == target.Id) != 1) throw AttachCandidateRejection.Create("multiple_positions", "目标多位置暂不支持。");
         var order = await IsolatedChildOrderStore.Load(db, g, l, targetPlace, ct);
-        if (order.Items.Any(x => x.Person.Id == person)) throw new InvalidOperationException("目标父位置已有该人物，请选择其他位置。");
+        if (order.Items.Any(x => x.Person.Id == person)) throw AttachCandidateRejection.Create("already_child", "目标父位置已有该人物，请选择其他位置。");
         var (spouseGroup, spouses) = await SpouseOrderQueries.Read(db, l, target.Id, ct);
         var mother = spouses.Count == 0 ? null : s.People.SingleOrDefault(x => x.Id == spouses[0].Union.SpouseId);
         if (spouses.Count > 0 && (mother is null || mother.Sex != PersonSex.Female || mother.Id == person)) throw new InvalidOperationException("首位配偶生母角色无效，请先核实。");
@@ -48,6 +51,7 @@ public sealed class IsolatedBranchStore(IsolatedTestDatabase database) : IBranch
     }
     public async Task<AttachPreview> PreviewAttachAsync(Guid g, Guid l, Guid person, Guid place, Guid targetPlace, CancellationToken ct)
     {
+        if (BeforeAttachPreviewForTest is not null) await BeforeAttachPreviewForTest();
         await using var db = database.OpenContext(); await using var tx = await db.Database.BeginTransactionAsync(ct);
         var a = await LoadAttach(db, g, l, person, place, targetPlace, ct);
         var father = a.Snapshot.Parents.SingleOrDefault(x => x.ChildId == person && x.Role == ParentRole.Father);

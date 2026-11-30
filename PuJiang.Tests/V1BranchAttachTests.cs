@@ -51,7 +51,16 @@ public sealed class V1BranchAttachTests
     {
         var (db,g,l,source,sp,target,tp,old,child)=await Setup(); using var owned = db;
         await using var c=db.OpenContext(); var childPlace=await c.Placements.SingleAsync(x=>x.PersonId==child);
-        var app=new BranchApplication(new IsolatedBranchStore(db)); await Assert.ThrowsAsync<InvalidOperationException>(()=>app.PreviewAttachAsync(g,l,source,sp,childPlace.Id));
+        var app=new BranchApplication(new IsolatedBranchStore(db)); var error = await Assert.ThrowsAsync<InvalidOperationException>(()=>app.PreviewAttachAsync(g,l,source,sp,childPlace.Id));
+        Assert.Equal("branch_cycle", AttachCandidateRejection.Code(error));
+    }
+    [Fact]
+    public async Task Candidate_rejection_is_not_assigned_to_source_context_failure()
+    {
+        var (db,g,l,source,sp,target,tp,old,child)=await Setup(); using var owned = db;
+        var app = new BranchApplication(new IsolatedBranchStore(db));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => app.PreviewAttachAsync(g, l, source, Guid.NewGuid(), tp));
+        Assert.Null(AttachCandidateRejection.Code(error));
     }
     [Fact]
     public async Task No_spouse_resets_old_clear_and_first_spouse_fills_mother()

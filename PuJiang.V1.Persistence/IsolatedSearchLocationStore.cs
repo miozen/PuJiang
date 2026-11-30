@@ -11,6 +11,24 @@ public sealed class IsolatedSearchLocationStore(IsolatedTestDatabase database) :
     {
         if (genealogyId == Guid.Empty || lineageId == Guid.Empty) throw new ArgumentException("谱系上下文无效。");
         if (string.IsNullOrWhiteSpace(query)) return Array.Empty<SearchLocation>();
+        return await ReadAsync(genealogyId, lineageId, query.Trim(), true, null, ct);
+    }
+
+    // Attachment candidates must be real placements, including when no name is entered.
+    public Task<IReadOnlyList<SearchLocation>> SearchPlacementsAsync(Guid genealogyId, Guid lineageId, string? query, CancellationToken ct = default)
+    {
+        if (genealogyId == Guid.Empty || lineageId == Guid.Empty) throw new ArgumentException("谱系上下文无效。");
+        return ReadAsync(genealogyId, lineageId, query?.Trim() ?? string.Empty, false, null, ct);
+    }
+
+    public Task<IReadOnlyList<SearchLocation>> SearchAttachCandidatesAsync(Guid genealogyId, Guid lineageId, Guid sourcePersonId, string operation, string? query, CancellationToken ct = default)
+    {
+        if (genealogyId == Guid.Empty || lineageId == Guid.Empty || sourcePersonId == Guid.Empty) throw new ArgumentException("挂接来源无效。");
+        return ReadAsync(genealogyId, lineageId, query?.Trim() ?? string.Empty, false, operation is "tiao" or "succession" ? sourcePersonId : null, ct);
+    }
+
+    private async Task<IReadOnlyList<SearchLocation>> ReadAsync(Guid genealogyId, Guid lineageId, string query, bool includeSpouses, Guid? excludeBirthFatherOf, CancellationToken ct)
+    {
         await using var db = database.OpenContext();
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (!await db.Lineages.AnyAsync(x => x.Id == lineageId && x.GenealogyId == genealogyId, ct)) throw new InvalidOperationException("谱系已失效。");
@@ -20,6 +38,12 @@ public sealed class IsolatedSearchLocationStore(IsolatedTestDatabase database) :
         var successions = await db.Successions.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(ct);
         var tiaos = await db.TiaoSuccessions.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(ct);
         var parents = await db.BiologicalParents.AsNoTracking().Where(x => x.LineageId == lineageId && x.Role == ParentRole.Father).ToListAsync(ct);
+        Guid? hiddenFather = null;
+        if (excludeBirthFatherOf is Guid source)
+        {
+            if (!people.ContainsKey(source)) throw new InvalidOperationException("来源人物已失效。");
+            hiddenFather = parents.SingleOrDefault(x => x.ChildId == source)?.ParentId ?? throw new InvalidOperationException("来源生父资料无法核实。");
+        }
         var unions = await db.SpouseUnions.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(ct);
         var orders = await db.SpouseOrderEntries.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(ct);
         var results = new List<SearchLocation>();
@@ -54,10 +78,11 @@ public sealed class IsolatedSearchLocationStore(IsolatedTestDatabase database) :
         foreach (var place in places)
         {
             if (!people.TryGetValue(place.PersonId, out var person)) throw new InvalidOperationException("人物位置引用无效，请核实。");
+            if (place.PersonId == hiddenFather) continue;
             var description = Description(place);
             if (person.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
                 results.Add(new(genealogyId, lineageId, person.Id, place.Id, null, null, description, Evidence(place)));
-            foreach (var union in unions.Where(x => x.FatherId == person.Id))
+            foreach (var union in includeSpouses ? unions.Where(x => x.FatherId == person.Id) : Enumerable.Empty<SpouseUnion>())
             {
                 if (!people.TryGetValue(union.SpouseId, out var spouse)) throw new InvalidOperationException("配偶身份缺失，请核实。");
                 if (!spouse.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;

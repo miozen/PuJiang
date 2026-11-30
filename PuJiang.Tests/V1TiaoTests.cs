@@ -6,6 +6,15 @@ using Xunit;
 namespace PuJiang.Tests;
 public sealed class V1TiaoTests
 {
+    [Fact]
+    public async Task Birth_father_is_explained_as_ineligible_for_ordinary_tiao()
+    {
+        using var db = IsolatedTestDatabase.CreateNew(); var g = Guid.NewGuid(); var l = Guid.NewGuid(); var father = Guid.NewGuid(); var fp = Guid.NewGuid();
+        await using (var c = db.OpenContext()) { await c.Database.EnsureCreatedAsync(); c.Genealogies.Add(new(g, "虚构", "冯")); c.Lineages.Add(new(l, g, "虚构")); var p = new Person(father, l, "虚构生父", PersonSex.Male); p.SetGeneration(1); c.People.Add(p); c.Placements.Add(new Placement(fp, l, father)); await c.SaveChangesAsync(); }
+        var child = await new ChildApplication(new IsolatedChildStore(db)).ExecuteAsync(new(Guid.NewGuid(), g, l, father, fp, RootNameMode.Named, "虚构子", 0, 2, 1));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new TiaoApplication(new IsolatedTiaoStore(db)).PreviewAsync(g, l, child.PersonId, child.PlacementId, fp));
+        Assert.Equal("birth_father", AttachCandidateRejection.Code(error)); Assert.Contains("生父不能作为祧父", error.Message);
+    }
     private static async Task<(IsolatedTestDatabase db, Guid g, Guid l, ChildCreated child, ChildCreated descendant, Guid target, Guid targetPlace, TiaoCreated tiao)> SetupBranch()
     {
         var db=IsolatedTestDatabase.CreateNew();var g=Guid.NewGuid();var l=Guid.NewGuid();var father=Guid.NewGuid();var fp=Guid.NewGuid();var target=Guid.NewGuid();var tp=Guid.NewGuid();

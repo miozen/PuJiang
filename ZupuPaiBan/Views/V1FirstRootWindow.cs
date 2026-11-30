@@ -714,7 +714,7 @@ public sealed partial class V1FirstRootWindow : Window
         }
     }
     private sealed record DisplayNode(Guid Person, Guid Placement, Guid? Parent, string Name, int Order, Guid? Relationship, object? Original, int? Generation = null);
-    private sealed record AttachTarget(Guid PersonId, Guid PlacementId, string Label);
+    private sealed record AttachTarget(Guid PersonId, Guid PlacementId, string Label, string Evidence);
     private IReadOnlyList<Guid>? SelectTiaoMothers(string title, string description, IReadOnlyList<MotherCandidate> candidates, IReadOnlyCollection<Guid> selected)
     {
         var dialog = new Window { Title = title, Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner, SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize };
@@ -731,17 +731,13 @@ public sealed partial class V1FirstRootWindow : Window
     private async Task BeginTiaoAsync(Guid person, Guid placement)
     {
         if (_tiao is null || _saving || HasPending || _profileDirty || _input is not null || _personId != person || _placementId != placement) return;
-        var options = _rootNodes.Select(x => new AttachTarget(x.PersonId, x.PlacementId, $"{x.Name} · {x.PlacementId.ToString()[..8]}"))
-            .Concat(_childNodes.Select(x => new AttachTarget(x.PersonId, x.PlacementId, $"{x.Name} · {x.PlacementId.ToString()[..8]}"))).Where(x => x.PersonId != person).ToArray();
-        if (options.Length == 0) { _status.Text = "没有可选择的祧父位置。"; return; }
-        var picker = new Window { Title = "选择祧父", Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner, SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize };
-        var panel = new StackPanel { Margin = new Thickness(16), MinWidth = 300 }; var box = new ComboBox { ItemsSource = options, DisplayMemberPath = "Label", SelectedIndex = 0, Margin = new Thickness(0, 8, 0, 8) };
-        var next = new Button { Content = "查看承祧影响", IsDefault = true, Padding = new Thickness(8) }; next.Click += (_, _) => picker.DialogResult = true;
-        panel.Children.Add(new TextBlock { Text = "选择同一谱系中的祧父位置：" }); panel.Children.Add(box); panel.Children.Add(next); picker.Content = panel;
-        if (picker.ShowDialog() != true || box.SelectedItem is not AttachTarget target) return;
+        var choice = ChooseAttachTarget("选择祧父", "tiao", person, placement,
+            (id, ct) => _tiao.PreviewAsync(_genealogy, _lineage, person, placement, id, ct));
+        if (choice is null) return;
+        var target = choice.Target;
         try
         {
-            var preview = await _tiao.PreviewAsync(_genealogy, _lineage, person, placement, target.PlacementId);
+            var preview = choice.Preview;
             if (_personId != person || _placementId != placement || HasPending || _profileDirty || _input is not null) { _status.Text = "选择或草稿已变化，请重新操作。"; return; }
             var heirCarrier = _childNodes.Any(x => x.PersonId == person && x.PlacementId == preview.CarrierPlacementId && x.PositionKind == ChildPositionKind.Succession) || _rootNodes.Any(x => x.PersonId == person && x.PlacementId == preview.CarrierPlacementId && x.IsHeirPosition);
             var carrierNotice = heirCarrier ? "后代继续由嗣位承接。" : "后代继续由原位置承接。";
@@ -777,21 +773,14 @@ public sealed partial class V1FirstRootWindow : Window
     private async Task BeginSuccessionAsync(Guid person, Guid placement)
     {
         if (_succession is null || _saving || HasPending || _profileDirty || _input is not null || _personId != person || _placementId != placement) return;
-        var options = _rootNodes.Select(x => new AttachTarget(x.PersonId, x.PlacementId, $"{x.Name} · {x.PlacementId.ToString()[..8]}"))
-            .Concat(_childNodes.Select(x => new AttachTarget(x.PersonId, x.PlacementId, $"{x.Name} · {x.PlacementId.ToString()[..8]}")))
-            .Where(x => x.PersonId != person).ToArray();
-        if (options.Length == 0) { _status.Text = "没有可选择的嗣父位置。"; return; }
-        var picker = new Window { Title = "选择嗣父", Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner, SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize };
-        var panel = new StackPanel { Margin = new Thickness(16), MinWidth = 300 };
-        var box = new ComboBox { ItemsSource = options, DisplayMemberPath = "Label", SelectedIndex = 0, Margin = new Thickness(0, 8, 0, 8) };
-        if (_lastSuccessionSelection is { } last && last.Lineage == _lineage && last.Source == placement) box.SelectedItem = options.FirstOrDefault(x => x.PlacementId == last.Target) ?? options[0];
-        var confirm = new Button { Content = "查看承嗣影响", Padding = new Thickness(8), IsDefault = true }; confirm.Click += (_, _) => picker.DialogResult = true;
-        panel.Children.Add(new TextBlock { Text = "选择同一谱系中的嗣父位置：" }); panel.Children.Add(box); panel.Children.Add(confirm); picker.Content = panel;
-        if (picker.ShowDialog() != true || box.SelectedItem is not AttachTarget target) return;
+        var choice = ChooseAttachTarget("选择嗣父", "succession", person, placement,
+            (id, ct) => _succession.PreviewAsync(_genealogy, _lineage, person, placement, id, ct));
+        if (choice is null) return;
+        var target = choice.Target;
         _lastSuccessionSelection = (_lineage, placement, target.PlacementId);
         try
         {
-            var preview = await _succession.PreviewAsync(_genealogy, _lineage, person, placement, target.PlacementId);
+            var preview = choice.Preview;
             if (_personId != person || _placementId != placement || _profileDirty || _input is not null || HasPending) { _status.Text = "选择或草稿已变化，请重新操作。"; return; }
             var text = $"人物：{preview.ChildName}\n生父：{preview.BirthFatherName}（保留出生位置和生父母）\n嗣父：{preview.HeirFatherName}\n嗣母：{preview.HeirMotherName ?? "暂不记录"}\n后代：{preview.DescendantCount} 人转由嗣子位置承接，世代不变。\n\n确认承嗣？";
             if (MessageBox.Show(this, text, "确认承嗣影响", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) { _status.Text = "已取消承嗣。"; return; }
@@ -834,23 +823,14 @@ public sealed partial class V1FirstRootWindow : Window
     private async Task BeginAttachAsync(Guid person, Guid placement)
     {
         if (_branches is null || _saving || HasPending || _profileDirty || _input is not null || _personId != person || _placementId != placement) return;
-        var options = _rootNodes.Select(x => new AttachTarget(x.PersonId, x.PlacementId, $"{x.Name} · {x.PlacementId.ToString()[..8]}"))
-            .Concat(_childNodes.Select(x => new AttachTarget(x.PersonId, x.PlacementId, $"{x.Name} · {x.PlacementId.ToString()[..8]}")))
-            .Where(x => x.PlacementId != placement).ToArray();
-        if (options.Length == 0) { _status.Text = "没有可选择的新父位置。"; return; }
-        var picker = new Window { Title = "选择新父亲", Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner, SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize };
-        var panel = new StackPanel { Margin = new Thickness(16), MinWidth = 300 };
-        var box = new ComboBox { ItemsSource = options, DisplayMemberPath = "Label", SelectedIndex = 0, Margin = new Thickness(0, 8, 0, 8) };
-        if (_lastAttachSelection is { } last && last.Lineage == _lineage && last.Source == placement)
-            box.SelectedItem = options.FirstOrDefault(x => x.PlacementId == last.Target) ?? options[0];
-        var confirm = new Button { Content = "查看挂接影响", Padding = new Thickness(8), IsDefault = true };
-        confirm.Click += (_, _) => picker.DialogResult = true;
-        panel.Children.Add(new TextBlock { Text = "选择同一谱系中的新父位置：" }); panel.Children.Add(box); panel.Children.Add(confirm); picker.Content = panel;
-        if (picker.ShowDialog() != true || box.SelectedItem is not AttachTarget target) return;
+        var choice = ChooseAttachTarget("选择新父亲", "birth", person, placement,
+            (id, ct) => _branches.PreviewAttachAsync(_genealogy, _lineage, person, placement, id, ct));
+        if (choice is null) return;
+        var target = choice.Target;
         _lastAttachSelection = (_lineage, placement, target.PlacementId);
         try
         {
-            var preview = await _branches.PreviewAttachAsync(_genealogy, _lineage, person, placement, target.PlacementId);
+            var preview = choice.Preview;
             if (_personId != person || _placementId != placement || _profileDirty || _input is not null || HasPending) { _status.Text = "选择或草稿已变化，请重新操作。"; return; }
             var text = $"挂接分支：{preview.SourceName}（共 {preview.PeopleCount} 人）\n新父亲：{preview.TargetName}\n原生父：{preview.OldFatherName ?? "未记录"}；原生母：{preview.OldMotherName ?? "未记录"}\n新生母：{preview.NewMotherName ?? "暂不记录"}\n首节点世代：第 {preview.OldGeneration} 世 → 第 {preview.NewGeneration} 世\n后代世代按相同差值调整，人物追加到目标同性别组末尾。\n\n确认挂接？";
             if (preview.IsBirthReference) text = text.Replace("\n\n确认挂接？", "\n嗣位及嗣父母保持，后代继续由嗣位承接。\n\n确认挂接？");

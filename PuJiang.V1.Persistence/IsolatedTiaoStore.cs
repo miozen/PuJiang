@@ -36,28 +36,36 @@ public sealed class IsolatedTiaoStore(IsolatedTestDatabase database) : ITiaoStor
         var source = places.SingleOrDefault(x => x.Id == sourceId && x.PersonId == childId) ?? throw new InvalidOperationException("来源位置已失效。");
         var target = places.SingleOrDefault(x => x.Id == fatherPlaceId) ?? throw new InvalidOperationException("祧父位置已失效。");
         var child = people.Single(x => x.Id == childId); var father = people.Single(x => x.Id == target.PersonId);
-        if (childId == father.Id || father.Sex != PersonSex.Male || child.Sex == PersonSex.Unknown || child.ExplicitGeneration is null || father.ExplicitGeneration is null) throw new InvalidOperationException("人物、位置或世代不符合本批范围。");
+        if (child.Sex == PersonSex.Unknown || child.ExplicitGeneration is null) throw new InvalidOperationException("来源人物或世代不符合本批范围。");
+        if (childId == father.Id) throw AttachCandidateRejection.Create("self", "不能选择本人作为祧父。");
+        if (father.Sex != PersonSex.Male) throw AttachCandidateRejection.Create("father_role", "祧父须为男性。");
+        if (father.ExplicitGeneration is null) throw AttachCandidateRejection.Create("father_generation", "祧父世代未记录。");
         var relations = await db.Successions.AsNoTracking().Where(x => x.LineageId == l && (x.ChildId == childId || x.ChildId == father.Id)).ToListAsync(ct);
         var heir = relations.SingleOrDefault(x => x.ChildId == childId);
-        if (places.Count(x => x.PersonId == father.Id) != 1 || relations.Any(x => x.ChildId == father.Id) || await db.TiaoSuccessions.AnyAsync(x => x.LineageId == l && (x.ChildId == childId || x.ChildId == father.Id), ct)) throw new InvalidOperationException("已有特殊位置不在本批范围。");
+        var tiaos = await db.TiaoSuccessions.AsNoTracking().Where(x => x.LineageId == l && (x.ChildId == childId || x.ChildId == father.Id)).ToListAsync(ct);
+        if (tiaos.Any(x => x.ChildId == childId)) throw new InvalidOperationException("来源已有祧继，不在本批范围。");
+        if (places.Count(x => x.PersonId == father.Id) != 1 || relations.Any(x => x.ChildId == father.Id) || tiaos.Any(x => x.ChildId == father.Id)) throw AttachCandidateRejection.Create("multiple_positions", "祧父特殊位置不在本批范围。");
         var parents = await db.BiologicalParents.AsNoTracking().Where(x => x.LineageId == l && x.ChildId == childId).ToListAsync(ct);
         var bio = parents.SingleOrDefault(x => x.Role == ParentRole.Father) ?? throw new InvalidOperationException("生父关系不存在。");
         var carrier = source;
         if (heir is null)
         {
-            if (places.Count(x => x.PersonId == childId) != 1 || source.ParentPlacementId is not Guid parent || places.Single(x => x.Id == parent).PersonId != bio.ParentId || parent == target.Id) throw new InvalidOperationException("来源生父关系或目标位置无效。");
+            if (places.Count(x => x.PersonId == childId) != 1 || source.ParentPlacementId is not Guid parent || places.Single(x => x.Id == parent).PersonId != bio.ParentId) throw new InvalidOperationException("来源生父关系或目标位置无效。");
+            if (parent == target.Id) throw AttachCandidateRejection.Create("birth_father", "生父不能作为祧父。");
         }
         else
         {
             var own = places.Where(x => x.PersonId == childId).ToArray();
-            if (own.Length != 2 || source.Id != heir.BirthPlacementId && source.Id != heir.HeirPlacementId || father.Id == bio.ParentId || father.Id == heir.HeirFatherId) throw new InvalidOperationException("来源或祧父位置不符合本批范围。");
+            if (own.Length != 2 || source.Id != heir.BirthPlacementId && source.Id != heir.HeirPlacementId) throw new InvalidOperationException("来源位置不符合本批范围。");
+            if (father.Id == bio.ParentId) throw AttachCandidateRejection.Create("birth_father", "生父不能作为祧父。");
+            if (father.Id == heir.HeirFatherId) throw AttachCandidateRejection.Create("heir_father", "嗣父不能作为祧父。");
             var birth = own.SingleOrDefault(x => x.Id == heir.BirthPlacementId) ?? throw new InvalidOperationException("出生位置已失效。");
             carrier = own.SingleOrDefault(x => x.Id == heir.HeirPlacementId) ?? throw new InvalidOperationException("承接位置已失效。");
             if (birth.ParentPlacementId is Guid bp && places.Single(x => x.Id == bp).PersonId != bio.ParentId || carrier.ParentPlacementId is Guid hp && hp != heir.HeirFatherPlacementId || places.Any(x => x.ParentPlacementId == birth.Id)) throw new InvalidOperationException("位置与父母或后代承接不一致。");
         }
         var branch = new HashSet<Guid> { carrier.Id }; var queue = new Queue<Guid>(); queue.Enqueue(carrier.Id);
         while (queue.TryDequeue(out var id)) foreach (var p in places.Where(x => x.ParentPlacementId == id)) { if (!branch.Add(p.Id)) throw new InvalidOperationException("位置存在循环。"); queue.Enqueue(p.Id); }
-        if (branch.Contains(target.Id)) throw new InvalidOperationException("不能挂接到本人或后代。");
+        if (branch.Contains(target.Id)) throw AttachCandidateRejection.Create("branch_cycle", "不能挂接到本人或后代。");
         var targetOrder = await IsolatedChildOrderStore.Load(db, g, l, target.Id, ct);
         var unions = await db.SpouseUnions.AsNoTracking().Where(x => x.LineageId == l && x.FatherId == father.Id).ToListAsync(ct);
         var candidates = await Candidates(db, l, father.Id, childId, people, unions, ct);

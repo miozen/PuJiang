@@ -9,6 +9,69 @@ namespace PuJiang.Tests;
 public sealed class V1SearchLocationTests
 {
     [Fact]
+    public async Task Heir_and_tiao_candidates_hide_only_sources_birth_father_by_identity()
+    {
+        using var db = IsolatedTestDatabase.CreateNew(); var g = Guid.NewGuid(); var l = Guid.NewGuid();
+        var father = Guid.NewGuid(); var other = Guid.NewGuid(); var child = Guid.NewGuid();
+        var fp = Guid.NewGuid(); var fp2 = Guid.NewGuid(); var otherPlace = Guid.NewGuid(); var cp = Guid.NewGuid();
+        await using (var c = db.OpenContext())
+        {
+            await c.Database.EnsureCreatedAsync(); c.Genealogies.Add(new(g, "虚构", "冯")); c.Lineages.Add(new(l, g, "虚构"));
+            var a = new Person(father, l, "同名父亲", PersonSex.Male); a.SetGeneration(1);
+            var b = new Person(other, l, "同名父亲", PersonSex.Male); b.SetGeneration(1);
+            var d = new Person(child, l, "虚构子", PersonSex.Male); d.SetGeneration(2);
+            c.People.AddRange(a, b, d);
+            c.Placements.AddRange(new Placement(fp, l, father), new Placement(fp2, l, father), new Placement(otherPlace, l, other), new Placement(cp, l, child, fp, 1));
+            c.BiologicalParents.Add(new(Guid.NewGuid(), l, child, father, ParentRole.Father)); await c.SaveChangesAsync();
+        }
+        var app = new SearchLocationApplication(new IsolatedSearchLocationStore(db));
+        foreach (var operation in new[] { "tiao", "succession" })
+        {
+            var all = await app.SearchAttachCandidatesAsync(g, l, child, operation, "");
+            Assert.DoesNotContain(all, x => x.PersonId == father);
+            Assert.Contains(all, x => x.PersonId == other && x.PlacementId == otherPlace);
+            var matching = await app.SearchAttachCandidatesAsync(g, l, child, operation, "同名父亲");
+            Assert.Single(matching); Assert.Equal(other, matching[0].PersonId);
+        }
+        var ordinary = await app.SearchAttachCandidatesAsync(g, l, child, "birth", "同名父亲");
+        Assert.Equal(2, ordinary.Count(x => x.PersonId == father)); Assert.Contains(ordinary, x => x.PersonId == other);
+        await using (var c = db.OpenContext()) { c.BiologicalParents.RemoveRange(c.BiologicalParents.Where(x => x.ChildId == child)); await c.SaveChangesAsync(); }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => app.SearchAttachCandidatesAsync(g, l, child, "tiao", ""));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => app.SearchAttachCandidatesAsync(g, l, child, "succession", ""));
+    }
+    [Fact]
+    public async Task Attachment_candidate_projection_includes_all_positions_but_not_spouse_only_people()
+    {
+        using var db = IsolatedTestDatabase.CreateNew();
+        var g = Guid.NewGuid(); var l = Guid.NewGuid(); var father = Guid.NewGuid(); var fp = Guid.NewGuid();
+        var heirFather = Guid.NewGuid(); var hp = Guid.NewGuid();
+        await using (var c = db.OpenContext())
+        {
+            await c.Database.EnsureCreatedAsync();
+            c.Genealogies.Add(new(g, "虚构", "冯")); c.Lineages.Add(new(l, g, "虚构"));
+            var a = new Person(father, l, "冯同名", PersonSex.Male); a.SetGeneration(1);
+            var b = new Person(heirFather, l, "冯同名", PersonSex.Male); b.SetGeneration(1);
+            c.People.AddRange(a, b); c.Placements.AddRange(new Placement(fp, l, father), new Placement(hp, l, heirFather));
+            await c.SaveChangesAsync();
+        }
+        var child = await new ChildApplication(new IsolatedChildStore(db)).ExecuteAsync(new(Guid.NewGuid(), g, l, father, fp, RootNameMode.Named, "冯子", 0, 2, 1));
+        var succession = new SuccessionApplication(new IsolatedSuccessionStore(db));
+        var preview = await succession.PreviewAsync(g, l, child.PersonId, child.PlacementId, hp);
+        var heir = await succession.CreateAsync(new(Guid.NewGuid(), g, l, child.PersonId, child.PlacementId, hp, preview.Evidence));
+        var spouse = await new SpouseApplication(new IsolatedSpouseStore(db)).AddAsync(new(Guid.NewGuid(), g, l, father, fp, RootNameMode.Named, "虚构配偶"));
+        var store = new SearchLocationApplication(new IsolatedSearchLocationStore(db));
+        var all = await store.SearchPlacementsAsync(g, l, "  ");
+        Assert.Equal(4, all.Count);
+        Assert.DoesNotContain(all, x => x.PersonId == spouse.PersonId || x.SpouseId != null);
+        Assert.Empty(await store.SearchPlacementsAsync(g, l, "虚构配偶"));
+        Assert.Equal(2, (await store.SearchPlacementsAsync(g, l, " 同名 ")).Count);
+        var positions = await store.SearchPlacementsAsync(g, l, "冯子");
+        Assert.Equal(2, positions.Count);
+        Assert.Contains(positions, x => x.PlacementId == child.PlacementId && x.Label.Contains("出生引用"));
+        Assert.Contains(positions, x => x.PlacementId == heir.HeirPlacementId && x.Label.Contains("嗣位"));
+        Assert.All(positions, x => Assert.Contains(x.PlacementId.ToString("D"), x.Label));
+    }
+    [Fact]
     public async Task Search_distinguishes_namesakes_and_rechecks_changed_context_with_lineage_isolation()
     {
         using var db = IsolatedTestDatabase.CreateNew();

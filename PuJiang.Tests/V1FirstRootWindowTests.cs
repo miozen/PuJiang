@@ -346,12 +346,12 @@ public sealed class V1FirstRootWindowTests
         var father=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"冯生父",1)); var child=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,father.PersonId,father.PlacementId,RootNameMode.Named,"冯祧子",0,2,1));
         var target=Guid.NewGuid(); var tp=Guid.NewGuid(); await using(var c=db.OpenContext()){var p=new Person(target,l,"冯祧父",PersonSex.Male);p.SetGeneration(1);c.People.Add(p);c.Placements.Add(new Placement(tp,l,target));await c.SaveChangesAsync();}
         await spouses.AddAsync(new(Guid.NewGuid(),g,l,target,tp,RootNameMode.Named,"虚构祧母"));
-        await RunSta(async()=>{var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,childOrders:orders,branches:new BranchApplication(new IsolatedBranchStore(db)),tiao:tiao);w.Show();try{
+        await RunSta(async()=>{var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,childOrders:orders,branches:new BranchApplication(new IsolatedBranchStore(db)),tiao:tiao,search:new SearchLocationApplication(new IsolatedSearchLocationStore(db)));w.Show();try{
             await w.ReadyForTest; await w.SelectForTest(child.PersonId,child.PlacementId);
             var card=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is ChildNode n && n.PlacementId==child.PlacementId);
             var item=Assert.IsType<System.Windows.Controls.ContextMenu>(card.ContextMenu).Items.OfType<System.Windows.Controls.MenuItem>().Single(x=>Equals(x.Header,"挂接为祧子"));
             var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)}; bool picked=false,confirmed=false;
-            timer.Tick+=(_,_)=>{var picker=w.OwnedWindows.OfType<Window>().FirstOrDefault(x=>x.Title=="选择祧父");if(!picked && picker?.Content is System.Windows.Controls.StackPanel p){var box=p.Children.OfType<System.Windows.Controls.ComboBox>().Single();box.SelectedItem=box.Items.Cast<object>().Single(x=>x.ToString()!.Contains("冯祧父"));picked=true;p.Children.OfType<System.Windows.Controls.Button>().Single().RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));}
+            timer.Tick+=(_,_)=>{var picker=w.OwnedWindows.OfType<Window>().FirstOrDefault(x=>x.Title=="选择祧父");if(!picked && picker is not null) picked=ChooseAttachPickerItem(picker,"冯祧父", "冯生父");
                 var confirm=w.OwnedWindows.OfType<Window>().FirstOrDefault(x=>x.Title=="确认承祧影响");if(!confirmed && confirm?.Content is System.Windows.Controls.StackPanel q){Assert.True(q.Children.OfType<System.Windows.Controls.CheckBox>().Single().IsChecked);confirmed=true;q.Children.OfType<System.Windows.Controls.StackPanel>().Single().Children.OfType<System.Windows.Controls.Button>().First().RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));}};
             timer.Start();try{item.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));for(int i=0;i<1000 && !w.StatusForTest.Contains("已保存");i++)await Task.Delay(10);Assert.True(picked);Assert.True(confirmed);Assert.Contains("已保存",w.StatusForTest);}finally{timer.Stop();}
             Assert.Equal(child.PersonId,w.FocusForTest.Person);Assert.NotEqual(child.PlacementId,w.FocusForTest.Placement);Assert.Contains("祧母：虚构祧母",w.FamilyTextForTest);var tiaoPlace=w.FocusForTest.Placement!.Value;
@@ -380,6 +380,124 @@ public sealed class V1FirstRootWindowTests
         for(int pass=0;pass<2;pass++) await RunSta(async()=>{var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,childOrders:orders,branches:branches,succession:succession);w.Show();try{await w.ReadyForTest;await w.SelectForTest(child.PersonId,created.HeirPlacementId);if(pass==0){var card=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is ChildNode n && n.PlacementId==created.HeirPlacementId);var menu=Assert.IsType<System.Windows.Controls.ContextMenu>(card.ContextMenu);menu.Items.OfType<System.Windows.Controls.MenuItem>().Single(x=>Equals(x.Header,"拆支")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));for(int i=0;i<500 && !w.StatusForTest.Contains("已保存");i++)await Task.Delay(10);Assert.Contains("已保存",w.StatusForTest);}Assert.Equal((child.PersonId,created.HeirPlacementId),w.FocusForTest);Assert.Contains("保留嗣父：冯嗣父",w.FamilyTextForTest);Assert.Contains("嗣母：虚构嗣母",w.FamilyTextForTest);var root=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is RootNode n && n.PlacementId==created.HeirPlacementId);Assert.Contains(Assert.IsType<System.Windows.Controls.ContextMenu>(root.ContextMenu).Items.OfType<System.Windows.Controls.MenuItem>(),x=>Equals(x.Header,"挂接为嗣子"));}finally{w.Close();}});
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string? className, string? windowName);
+    private static bool ChooseAttachPickerItem(Window picker, string name, string? excludedName = null)
+    {
+        if (picker.Content is not System.Windows.Controls.DockPanel panel) return false;
+        var list = panel.Children.OfType<System.Windows.Controls.ListBox>().Single();
+        var item = list.Items.OfType<System.Windows.Controls.ListBoxItem>().FirstOrDefault(x => x.IsEnabled && x.Content is System.Windows.Controls.TextBlock label && label.Text.Contains(name));
+        if (item is null) return false;
+        if (excludedName is not null) Assert.DoesNotContain(list.Items.OfType<System.Windows.Controls.ListBoxItem>(), x => x.Content is System.Windows.Controls.TextBlock label && label.Text.StartsWith(excludedName, StringComparison.Ordinal));
+        list.SelectedItem = item;
+        var buttons = panel.Children.OfType<System.Windows.Controls.StackPanel>().Single(x => x.Orientation == System.Windows.Controls.Orientation.Horizontal);
+        buttons.Children.OfType<System.Windows.Controls.Button>().Single(x => Equals(x.Tag, "AttachPreview")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        return true;
+    }
+    private sealed class AttachFaultStore(IsolatedSearchLocationStore inner) : ISearchLocationStore
+    {
+        public bool FailNext;
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<IReadOnlyList<SearchLocation>> SearchAsync(Guid g, Guid l, string query, CancellationToken ct) => inner.SearchAsync(g, l, query, ct);
+        public async Task<IReadOnlyList<SearchLocation>> SearchPlacementsAsync(Guid g, Guid l, string? query, CancellationToken ct)
+        {
+            if (query == "旧词") { Started.TrySetResult(); await Release.Task; return await inner.SearchPlacementsAsync(g, l, query, CancellationToken.None); }
+            if (FailNext) { FailNext = false; throw new InvalidOperationException("模拟查询故障"); }
+            return await inner.SearchPlacementsAsync(g, l, query, ct);
+        }
+    }
+    [Fact, Trait("Category", "UI")]
+    public async Task Attach_picker_retains_query_through_failure_and_discards_late_or_stale_results()
+    {
+        var (db, g, l) = await CreateAsync(); using var owned = db;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db));
+        var source = await roots.ExecuteAsync(new(Guid.NewGuid(), g, l, RootNameMode.Named, "冯来源", 2));
+        var target = Guid.NewGuid(); var targetPlace = Guid.NewGuid();
+        await using (var c = db.OpenContext()) { var p = new Person(target, l, "冯目标", PersonSex.Male); p.SetGeneration(1); c.People.Add(p); c.Placements.Add(new Placement(targetPlace, l, target)); await c.SaveChangesAsync(); }
+        var store = new AttachFaultStore(new IsolatedSearchLocationStore(db)); var branchStore = new IsolatedBranchStore(db); var failPreview = false;
+        branchStore.BeforeAttachPreviewForTest = () => { if (failPreview) { failPreview = false; throw new InvalidOperationException("模拟预览故障"); } return Task.CompletedTask; };
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, g, l, "冯", new ChildApplication(new IsolatedChildStore(db)), new SpouseApplication(new IsolatedSpouseStore(db)), branches: new BranchApplication(branchStore), search: new SearchLocationApplication(store)); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SelectForTest(source.PersonId, source.PlacementId);
+                var card = w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x => x.Tag is RootNode n && n.PlacementId == source.PlacementId);
+                var item = Assert.IsType<System.Windows.Controls.ContextMenu>(card.ContextMenu).Items.OfType<System.Windows.Controls.MenuItem>().Single(x => Equals(x.Header, "挂接此分支"));
+                var stage = 0; var busy = false; Exception? failure = null; var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+                timer.Tick += async (_, _) =>
+                {
+                    if (busy) return;
+                    var picker = w.OwnedWindows.OfType<Window>().FirstOrDefault(x => x.Title == "选择新父亲");
+                    if (picker?.Content is not System.Windows.Controls.DockPanel panel) return;
+                    var top = panel.Children.OfType<System.Windows.Controls.StackPanel>().Single(x => x.Orientation == System.Windows.Controls.Orientation.Vertical);
+                    var query = top.Children.OfType<System.Windows.Controls.TextBox>().Single(); var message = top.Children.OfType<System.Windows.Controls.TextBlock>().Last();
+                    var list = panel.Children.OfType<System.Windows.Controls.ListBox>().Single();
+                    var buttons = panel.Children.OfType<System.Windows.Controls.StackPanel>().Single(x => x.Orientation == System.Windows.Controls.Orientation.Horizontal);
+                    var retry = buttons.Children.OfType<System.Windows.Controls.Button>().Single(x => Equals(x.Content, "重新核实"));
+                    var confirm = buttons.Children.OfType<System.Windows.Controls.Button>().Single(x => Equals(x.Tag, "AttachPreview"));
+                    bool HasEnabledTarget() => list.Items.OfType<System.Windows.Controls.ListBoxItem>().Any(x => x.IsEnabled && x.Content is System.Windows.Controls.TextBlock t && t.Text.Contains("冯目标"));
+                    try
+                    {
+                        if (stage == 0 && HasEnabledTarget()) { query.Text = "旧词"; stage = 1; }
+                        else if (stage == 1 && store.Started.Task.IsCompleted) { query.Text = "冯目标"; stage = 2; }
+                        else if (stage == 2 && HasEnabledTarget()) { store.Release.TrySetResult(); stage = 3; }
+                        else if (stage == 3 && HasEnabledTarget()) { store.FailNext = true; retry.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); stage = 4; }
+                        else if (stage == 4 && message.Text.Contains("读取失败")) { Assert.Equal("冯目标", query.Text); Assert.All(list.Items.OfType<System.Windows.Controls.ListBoxItem>(), x => Assert.False(x.IsEnabled)); retry.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); stage = 5; }
+                        else if (stage == 5 && HasEnabledTarget()) { Assert.False(confirm.IsEnabled); Assert.Equal("查看挂接影响（请先选择）", confirm.Content); list.SelectedItem = list.Items.OfType<System.Windows.Controls.ListBoxItem>().Single(x => x.IsEnabled); Assert.True(confirm.IsEnabled); Assert.Equal("查看挂接影响", confirm.Content); failPreview = true; confirm.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); stage = 6; }
+                        else if (stage == 6 && message.Text.Contains("预览暂无法核实")) { Assert.Equal("冯目标", query.Text); Assert.False(confirm.IsEnabled); retry.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); stage = 7; }
+                        else if (stage == 7 && HasEnabledTarget())
+                        {
+                            busy = true; var targetItem = list.Items.OfType<System.Windows.Controls.ListBoxItem>().Single(x => x.IsEnabled); list.SelectedItem = targetItem;
+                            await using (var c = db.OpenContext()) { c.Placements.Remove(await c.Placements.SingleAsync(x => x.Id == targetPlace)); await c.SaveChangesAsync(); }
+                            confirm.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); stage = 8; busy = false;
+                        }
+                        else if (stage == 8 && message.Text.Contains("已变化")) { Assert.Equal("冯目标", query.Text); Assert.False(confirm.IsEnabled); stage = 9; picker.Close(); }
+                    }
+                    catch (Exception e) { failure = e; busy = false; picker.Close(); }
+                };
+                timer.Start();
+                try { item.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent)); for (var i = 0; i < 1500 && stage != 9 && failure is null; i++) await Task.Delay(10); Assert.Null(failure); Assert.Equal(9, stage); }
+                finally { store.Release.TrySetResult(); timer.Stop(); }
+            }
+            finally { w.Close(); }
+        });
+        await using var verify = db.OpenContext(); Assert.Null((await verify.Placements.SingleAsync(x => x.Id == source.PlacementId)).ParentPlacementId);
+    }
+    [Fact, Trait("Category", "UI")]
+    public async Task Ordinary_attach_picker_uses_isolated_position_and_cancel_does_not_write()
+    {
+        var (db, g, l) = await CreateAsync(); using var owned = db;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db));
+        var source = await roots.ExecuteAsync(new(Guid.NewGuid(), g, l, RootNameMode.Named, "冯来源", 2));
+        var targetPerson = Guid.NewGuid(); var targetPlace = Guid.NewGuid();
+        await using (var setup = db.OpenContext()) { var person = new Person(targetPerson, l, "冯目标", PersonSex.Male); person.SetGeneration(1); setup.People.Add(person); setup.Placements.Add(new Placement(targetPlace, l, targetPerson)); await setup.SaveChangesAsync(); }
+        var branches = new BranchApplication(new IsolatedBranchStore(db));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots, g, l, "冯", new ChildApplication(new IsolatedChildStore(db)), new SpouseApplication(new IsolatedSpouseStore(db)), branches: branches, search: new SearchLocationApplication(new IsolatedSearchLocationStore(db))); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SelectForTest(source.PersonId, source.PlacementId);
+                var card = w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x => x.Tag is RootNode n && n.PlacementId == source.PlacementId);
+                var item = Assert.IsType<System.Windows.Controls.ContextMenu>(card.ContextMenu).Items.OfType<System.Windows.Controls.MenuItem>().Single(x => Equals(x.Header, "挂接此分支"));
+                bool picked = false, answered = false; var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+                timer.Tick += (_, _) =>
+                {
+                    var picker = w.OwnedWindows.OfType<Window>().FirstOrDefault(x => x.Title == "选择新父亲");
+                    if (!picked && picker is not null) picked = ChooseAttachPickerItem(picker, "冯目标");
+                    var dialog = FindWindow(null, "确认挂接影响");
+                    if (!answered && dialog != IntPtr.Zero) { GetWindowThreadProcessId(dialog, out var pid); if (pid == (uint)Environment.ProcessId) { answered = true; PostMessage(dialog, 0x0111, (IntPtr)7, IntPtr.Zero); } }
+                };
+                timer.Start();
+                try { item.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent)); for (var i = 0; i < 1000 && !(answered && w.StatusForTest.Contains("已取消")); i++) await Task.Delay(10); Assert.True(picked); Assert.True(answered); Assert.Contains("已取消", w.StatusForTest); }
+                finally { timer.Stop(); }
+            }
+            finally { w.Close(); }
+        });
+        await using var c = db.OpenContext();
+        Assert.Null((await c.Placements.SingleAsync(x => x.Id == source.PlacementId)).ParentPlacementId);
+        Assert.True(await c.Placements.AnyAsync(x => x.Id == targetPlace));
+    }
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     [Fact, Trait("Category", "UI")]
@@ -391,7 +509,7 @@ public sealed class V1FirstRootWindowTests
         var target=Guid.NewGuid();var targetPlace=Guid.NewGuid();await using(var c=db.OpenContext()){var p=new Person(target,l,"冯嗣父",PersonSex.Male);p.SetGeneration(1);c.People.Add(p);c.Placements.Add(new Placement(targetPlace,l,target));await c.SaveChangesAsync();}
         await RunSta(async()=>
         {
-            var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,childOrders:orders,succession:succession);w.Show();
+            var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,childOrders:orders,succession:succession,search:new SearchLocationApplication(new IsolatedSearchLocationStore(db)));w.Show();
             try
             {
                 await w.ReadyForTest;
@@ -404,11 +522,7 @@ public sealed class V1FirstRootWindowTests
                     timer.Tick+=(_,_)=>
                     {
                         var picker=w.OwnedWindows.OfType<Window>().FirstOrDefault(x=>x.Title=="选择嗣父");
-                        if(!selected && picker?.Content is System.Windows.Controls.StackPanel panel)
-                        {
-                            var box=panel.Children.OfType<System.Windows.Controls.ComboBox>().Single();box.SelectedItem=box.Items.Cast<object>().Single(x=>x.ToString()!.Contains("冯嗣父"));selected=true;
-                            panel.Children.OfType<System.Windows.Controls.Button>().Single().RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-                        }
+                        if(!selected && picker is not null) selected=ChooseAttachPickerItem(picker,"冯嗣父", "冯生父");
                         var dialog=FindWindow(null,"确认承嗣影响");if(!answered && dialog!=IntPtr.Zero){GetWindowThreadProcessId(dialog,out var pid);if(pid==(uint)Environment.ProcessId){answered=true;PostMessage(dialog,0x0111,(IntPtr)(accept?6:7),IntPtr.Zero);}}
                     };
                     timer.Start();try{item.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));for(var i=0;i<1000 && !(answered && (accept?w.StatusForTest.Contains("已保存"):w.StatusForTest.Contains("已取消")));i++)await Task.Delay(10);Assert.True(selected);Assert.True(answered);Assert.Contains(accept?"已保存":"已取消",w.StatusForTest);}finally{timer.Stop();}

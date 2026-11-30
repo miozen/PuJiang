@@ -18,7 +18,8 @@ public sealed class SuccessionApplication(ISuccessionStore store)
 {
     public Task<SuccessionPreview> PreviewAsync(Guid g, Guid l, Guid child, Guid source, Guid target, CancellationToken ct=default)
     {
-        if (g==Guid.Empty || l==Guid.Empty || child==Guid.Empty || source==Guid.Empty || target==Guid.Empty || source==target) throw new ArgumentException("承嗣位置无效。");
+        if (g==Guid.Empty || l==Guid.Empty || child==Guid.Empty || source==Guid.Empty || target==Guid.Empty) throw new ArgumentException("承嗣位置无效。");
+        if (source==target) throw AttachCandidateRejection.InvalidArgument("self", "不能选择本人位置作为嗣父。");
         return store.PreviewAsync(g,l,child,source,target,ct);
     }
     public Task<SuccessionCreated> CreateAsync(CreateSuccession c, CancellationToken ct=default)
