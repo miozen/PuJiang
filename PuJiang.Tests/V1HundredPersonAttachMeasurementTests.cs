@@ -72,7 +72,7 @@ public sealed class V1HundredPersonAttachMeasurementTests(ITestOutputHelper outp
                     var available = evaluations.Count(x => x.Status == AttachCandidateStatus.Available);
                     var rejected = evaluations.Count(x => x.Status == AttachCandidateStatus.Rejected);
                     var unverified = evaluations.Count(x => x.Status == AttachCandidateStatus.Unverified);
-                    Assert.Equal(query.Length == 0 ? (operation == "birth" ? 101 : 100) : 4, rows.Count);
+                    Assert.Equal(query.Length == 0 ? (operation == "birth" ? 101 : 15) : 4, rows.Count);
                     Assert.True(available > 0); Assert.Equal(0, unverified);
                     if (query.Length == 0) { if (operation == "birth") Assert.Contains(rows, x => x.PersonId == parents[0].PersonId); else Assert.DoesNotContain(rows, x => x.PersonId == parents[0].PersonId); }
                     output.WriteLine($"{operation} 词={(query.Length == 0 ? "空" : "同名")} 轮次={(run == 0 ? "预热" : run.ToString())} 候选={rows.Count} 可选={available} 拒绝={rejected} 未核实={unverified} 读取={read:F1}ms 核实={total-read:F1}ms 合计={total:F1}ms");
@@ -113,7 +113,7 @@ public sealed class V1HundredPersonAttachMeasurementTests(ITestOutputHelper outp
                             var elapsed = watch.Elapsed.TotalMilliseconds;
                             var confirm = panel.Children.OfType<StackPanel>().Single(x => x.Orientation == Orientation.Horizontal).Children.OfType<Button>().Single(x => Equals(x.Tag, "AttachPreview"));
                             list.SelectedItem = list.Items.OfType<ListBoxItem>().First(x => x.IsEnabled);
-                            Assert.True(confirm.IsEnabled); Assert.Equal(label == "普通" ? 101 : 100, list.Items.Count);
+                            Assert.True(confirm.IsEnabled); Assert.Equal(label == "普通" ? 101 : 15, list.Items.Count);
                             output.WriteLine($"WPF {label} 打开至Idle后可选择={elapsed:F1}ms 候选={list.Items.Count}；10ms轮询含调度延迟。");
                             done = true;
                         }

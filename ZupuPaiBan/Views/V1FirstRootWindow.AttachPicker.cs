@@ -17,7 +17,9 @@ public sealed partial class V1FirstRootWindow
             Width = 650, Height = 500, MinWidth = 480, MinHeight = 320 };
         var panel = new DockPanel { Margin = new Thickness(14) };
         var top = new StackPanel(); DockPanel.SetDock(top, Dock.Top); panel.Children.Add(top);
-        top.Children.Add(new TextBlock { Text = "按姓名筛选同一谱系中的目标位置：" });
+        top.Children.Add(new TextBlock { Text = operation is "succession" or "tiao"
+            ? "默认显示上一世；输入姓名可搜索其他世代："
+            : "按姓名筛选同一谱系中的目标位置：" });
         var query = new TextBox { Margin = new Thickness(0, 6, 0, 6) }; top.Children.Add(query);
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap }; top.Children.Add(message);
         var bottom = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };

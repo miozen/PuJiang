@@ -39,9 +39,12 @@ public sealed class IsolatedSearchLocationStore(IsolatedTestDatabase database) :
         var tiaos = await db.TiaoSuccessions.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(ct);
         var parents = await db.BiologicalParents.AsNoTracking().Where(x => x.LineageId == lineageId && x.Role == ParentRole.Father).ToListAsync(ct);
         Guid? hiddenFather = null;
+        int? defaultGeneration = null;
         if (excludeBirthFatherOf is Guid source)
         {
-            if (!people.ContainsKey(source)) throw new InvalidOperationException("来源人物已失效。");
+            if (!people.TryGetValue(source, out var sourcePerson)) throw new InvalidOperationException("来源人物已失效。");
+            if (query.Length == 0)
+                defaultGeneration = (sourcePerson.ExplicitGeneration ?? throw new InvalidOperationException("来源世代无法核实。")) - 1;
             hiddenFather = parents.SingleOrDefault(x => x.ChildId == source)?.ParentId ?? throw new InvalidOperationException("来源生父资料无法核实。");
         }
         var unions = await db.SpouseUnions.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(ct);
@@ -78,7 +81,7 @@ public sealed class IsolatedSearchLocationStore(IsolatedTestDatabase database) :
         foreach (var place in places)
         {
             if (!people.TryGetValue(place.PersonId, out var person)) throw new InvalidOperationException("人物位置引用无效，请核实。");
-            if (place.PersonId == hiddenFather) continue;
+            if (place.PersonId == hiddenFather || defaultGeneration is int generation && person.ExplicitGeneration != generation) continue;
             var description = Description(place);
             if (person.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
                 results.Add(new(genealogyId, lineageId, person.Id, place.Id, null, null, description, Evidence(place)));

@@ -39,6 +39,37 @@ public sealed class V1SearchLocationTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => app.SearchAttachCandidatesAsync(g, l, child, "tiao", ""));
         await Assert.ThrowsAsync<InvalidOperationException>(() => app.SearchAttachCandidatesAsync(g, l, child, "succession", ""));
     }
+    [Theory]
+    [InlineData("succession")]
+    [InlineData("tiao")]
+    public async Task Attachment_defaults_to_previous_generation_but_searches_other_generations(string operation)
+    {
+        using var db = IsolatedTestDatabase.CreateNew(); var g = Guid.NewGuid(); var l = Guid.NewGuid();
+        var father = Guid.NewGuid(); var source = Guid.NewGuid(); var prior = Guid.NewGuid();
+        var earlier = Guid.NewGuid(); var same = Guid.NewGuid(); var later = Guid.NewGuid(); var unknown = Guid.NewGuid();
+        await using (var c = db.OpenContext())
+        {
+            await c.Database.EnsureCreatedAsync(); c.Genealogies.Add(new(g, "虚构", "冯")); c.Lineages.Add(new(l, g, "虚构"));
+            foreach (var (id, name, generation) in new[] { (father, "同名生父", (int?)3), (source, "来源", 4), (prior, "同名上一世", 3), (earlier, "同名更早", 2), (same, "同名同世", 4), (later, "同名后世", 5), (unknown, "同名未记录", null) })
+            {
+                var person = new Person(id, l, name, PersonSex.Male); if (generation is int n) person.SetGeneration(n);
+                c.People.Add(person); c.Placements.Add(new Placement(Guid.NewGuid(), l, id));
+            }
+            c.BiologicalParents.Add(new(Guid.NewGuid(), l, source, father, ParentRole.Father)); await c.SaveChangesAsync();
+        }
+        var app = new SearchLocationApplication(new IsolatedSearchLocationStore(db));
+        var defaults = await app.SearchAttachCandidatesAsync(g, l, source, operation, " ");
+        Assert.Single(defaults); Assert.Equal(prior, defaults[0].PersonId);
+        var found = await app.SearchAttachCandidatesAsync(g, l, source, operation, "同名");
+        Assert.Equal(new[] { prior, earlier, same, later, unknown }.Order(), found.Select(x => x.PersonId).Order());
+        Assert.DoesNotContain(found, x => x.PersonId == father);
+        var ordinary = await app.SearchAttachCandidatesAsync(g, l, source, "birth", "");
+        Assert.Equal(7, ordinary.Count);
+        await using (var c = db.OpenContext()) { var p = await c.People.SingleAsync(x => x.Id == source); p.SetGeneration(1); await c.SaveChangesAsync(); }
+        Assert.Empty(await app.SearchAttachCandidatesAsync(g, l, source, operation, ""));
+        Assert.Equal(5, (await app.SearchAttachCandidatesAsync(g, l, source, operation, "同名")).Count);
+    }
+
     [Fact]
     public async Task Attachment_candidate_projection_includes_all_positions_but_not_spouse_only_people()
     {
