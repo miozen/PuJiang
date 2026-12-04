@@ -61,6 +61,8 @@ public sealed class V1Context : DbContext
     internal DbSet<SpouseReceipt> SpouseReceipts => Set<SpouseReceipt>();
     internal DbSet<MotherReceipt> MotherReceipts => Set<MotherReceipt>();
     internal DbSet<PersonProfileReceipt> PersonProfileReceipts => Set<PersonProfileReceipt>();
+    internal DbSet<PersonArchiveEntry> PersonArchiveEntries => Set<PersonArchiveEntry>();
+    internal DbSet<PersonArchiveReceipt> PersonArchiveReceipts => Set<PersonArchiveReceipt>();
     internal DbSet<ExpansionState> ExpansionStates => Set<ExpansionState>();
     internal DbSet<ExpansionReceipt> ExpansionReceipts => Set<ExpansionReceipt>();
     internal DbSet<ExpansionVersion> ExpansionVersions => Set<ExpansionVersion>();
@@ -141,6 +143,15 @@ public sealed class V1Context : DbContext
         b.Entity<SpouseReceipt>().Property(x => x.Name).IsRequired();
         b.Entity<MotherReceipt>().HasKey(x => x.OperationId);
         b.Entity<PersonProfileReceipt>().HasKey(x => x.OperationId);
+        b.Entity<PlacementAnnotationRow>().HasKey(x => new { x.PlacementId, x.RelationContext, x.Key });
+        b.Entity<PlacementAnnotationRow>().HasOne<Placement>().WithMany().HasForeignKey(x => x.PlacementId).OnDelete(DeleteBehavior.Cascade);
+        b.Entity<PlacementAnnotationReceipt>().HasKey(x => x.OperationId);
+        b.Entity<MarriageDescriptionRow>().HasKey(x => x.UnionId);
+        b.Entity<MarriageDescriptionRow>().HasOne<SpouseUnion>().WithMany().HasForeignKey(x => x.UnionId).OnDelete(DeleteBehavior.Cascade);
+        b.Entity<MarriageDescriptionReceipt>().HasKey(x => x.OperationId);
+        b.Entity<PersonArchiveEntry>().HasKey(x => new { x.LineageId, x.PersonId, x.Key });
+        b.Entity<PersonArchiveEntry>().HasOne<Person>().WithMany().HasForeignKey(x => new { x.LineageId, Id = x.PersonId }).HasPrincipalKey(x => new { x.LineageId, x.Id }).OnDelete(DeleteBehavior.Cascade);
+        b.Entity<PersonArchiveReceipt>().HasKey(x => x.OperationId);
         b.Entity<ExpansionState>().HasKey(x => new { x.GenealogyId, x.LineageId, x.ViewMode, x.PlacementId });
         b.Entity<ExpansionReceipt>().HasKey(x => x.OperationId);
         b.Entity<ExpansionVersion>().HasKey(x => new { x.GenealogyId, x.LineageId, x.ViewMode });

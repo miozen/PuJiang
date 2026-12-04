@@ -1317,6 +1317,277 @@ public sealed class V1FirstRootWindowTests
         });
     }
 
+    [Fact, Trait("Category", "UI")]
+    public async Task Selecting_spouse_uses_spouse_identity_and_disables_owner_actions()
+    {
+        var sample=await IsolatedSample.CreateAsync(); using var db=sample.Database; var g=sample.GenealogyId; var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db)); var children=new ChildApplication(new IsolatedChildStore(db));
+        var spouses=new SpouseApplication(new IsolatedSpouseStore(db)); var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"虚构父",1));
+        var spouse=await spouses.AddAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"虚构配偶"));
+        await RunSta(async()=>
+        {
+            var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SelectForTest(root.PersonId,root.PlacementId);
+                await w.SelectSpouseForTest(spouse.PersonId,root.PersonId,root.PlacementId);
+                Assert.Equal(spouse.PersonId,w.SelectedSpouseForTest); Assert.False(w.CanAddChildForTest);
+                w.BeginSpouseForTest(); Assert.Null(w.InputForTest);
+                Assert.Contains("配偶姓名 / 性别",w.FamilyTextForTest);
+                await w.EditProfileForTest("虚构配偶改名",PersonSex.Female);
+                for(var i=0;i<500 && w.SelectedSpouseForTest!=spouse.PersonId;i++)await Task.Delay(10);
+                Assert.Equal(spouse.PersonId,w.SelectedSpouseForTest);
+                Assert.Equal("虚构配偶改名",(await profiles.ReadAsync(g,l,spouse.PersonId,root.PlacementId)).Name);
+                await w.SelectForTest(root.PersonId,root.PlacementId); Assert.Null(w.SelectedSpouseForTest);
+            }
+            finally { w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Inline_archive_failure_preserves_input_and_blocks_navigation_until_saved()
+    {
+        var sample=await IsolatedSample.CreateAsync(); using var db=sample.Database; var g=sample.GenealogyId; var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db)); var children=new ChildApplication(new IsolatedChildStore(db));
+        var spouses=new SpouseApplication(new IsolatedSpouseStore(db)); var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));
+        var archive=new PersonArchiveApplication(new IsolatedPersonArchiveStore(db));
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"虚构父",1));
+        await RunSta(async()=>
+        {
+            var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,archive:archive,portraits:new IsolatedPortraitStore(db)); w.Show();
+            try
+            {
+                await w.ReadyForTest; await w.SelectForTest(root.PersonId,root.PlacementId);
+                var editor=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
+                for(var i=0;i<500 && !editor.LoadedForTest;i++) await Task.Delay(10);
+                Assert.True(editor.LoadedForTest);
+                await using(var c=db.OpenContext()) await c.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailInlineArchive BEFORE INSERT ON PersonArchiveReceipts BEGIN SELECT RAISE(ABORT, 'injected'); END");
+                editor.FieldForTest("birth_time").Text="虚构时间"; await editor.SaveForTest("birth_time");
+                Assert.False(w.CanCloseForOwner()); Assert.Equal("虚构时间",editor.FieldForTest("birth_time").Text);
+                await using(var c=db.OpenContext()) await c.Database.ExecuteSqlRawAsync("DROP TRIGGER FailInlineArchive");
+                await editor.SaveForTest("birth_time"); Assert.True(w.CanCloseForOwner());
+                Assert.Equal("虚构时间",Assert.Single(await archive.ReadAsync(g,l,root.PersonId,root.PlacementId),x=>x.Key=="birth_time").Value);
+            }
+            finally { w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Marriage_dialog_failed_save_keeps_input_for_retry()
+    {
+        var sample=await IsolatedSample.CreateAsync(); using var db=sample.Database; var g=sample.GenealogyId; var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var spouses=new SpouseApplication(new IsolatedSpouseStore(db));
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"虚构父",1));
+        var spouse=await spouses.AddAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"虚构配偶"));
+        var store=new IsolatedMarriageDescriptionStore(db);
+        await RunSta(async()=>
+        {
+            var dialog=new V1MarriageDescriptionDialog(store,g,l,root.PersonId,root.PlacementId,spouse.PersonId,spouse.UnionId,"虚构配偶",1);dialog.Show();
+            try
+            {
+                for(var i=0;i<500 && !dialog.TitleForTest.IsEnabled;i++)await Task.Delay(10);
+                Assert.True(dialog.TitleForTest.IsEnabled);
+                await using(var c=db.OpenContext()) await c.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailMarriageDescription BEFORE INSERT ON MarriageDescriptionReceipt BEGIN SELECT RAISE(ABORT, 'injected'); END");
+                dialog.TitleForTest.Text="虚构称谓";await dialog.SaveForTest();
+                Assert.Contains("未保存",dialog.StatusForTest);Assert.Equal("虚构称谓",dialog.TitleForTest.Text);Assert.False(dialog.TitleForTest.IsReadOnly);
+                await using(var c=db.OpenContext()) await c.Database.ExecuteSqlRawAsync("DROP TRIGGER FailMarriageDescription");
+            }
+            finally { dialog.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Three_sections_and_recorded_position_fields_preserve_failed_edits()
+    {
+        var sample=await IsolatedSample.CreateAsync();using var db=sample.Database;var g=sample.GenealogyId;var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var children=new ChildApplication(new IsolatedChildStore(db));
+        var spouses=new SpouseApplication(new IsolatedSpouseStore(db));var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"虚构父",1));
+        var child=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"虚构子",0,2,1));
+        var annotations=new IsolatedPlacementAnnotationStore(db);
+        await RunSta(async()=>
+        {
+            var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,annotations:annotations);w.Show();
+            try
+            {
+                await w.ReadyForTest;await w.SelectForTest(child.PersonId,child.PlacementId);
+                Assert.Equal(new[]{"本人信息","配偶信息","子女信息"},w.SectionTitlesForTest);
+                var editor=Assert.IsType<V1PlacementAnnotationsEditor>(w.AnnotationEditorForTest);for(var i=0;i<500&&!editor.LoadedForTest;i++)await Task.Delay(10);Assert.True(editor.LoadedForTest);
+                Assert.Equal("生子",editor.DisplayedChildLabelForTest);Assert.DoesNotContain(await annotations.ReadAsync(g,l,child.PersonId,child.PlacementId),x=>x.Key=="child_label");
+                await using(var c=db.OpenContext()) await c.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailPlacementAnnotation BEFORE INSERT ON PlacementAnnotationReceipt BEGIN SELECT RAISE(ABORT, 'injected'); END");
+                editor.FieldForTest("branch_text").Text="虚构一房";await editor.SaveForTest("branch_text");Assert.False(w.CanCloseForOwner());Assert.Equal("虚构一房",editor.FieldForTest("branch_text").Text);
+                await using(var c=db.OpenContext()) await c.Database.ExecuteSqlRawAsync("DROP TRIGGER FailPlacementAnnotation");
+                await editor.SaveForTest("branch_text");Assert.True(w.CanCloseForOwner());Assert.Equal("虚构一房",Assert.Single(await annotations.ReadAsync(g,l,child.PersonId,child.PlacementId),x=>x.Key=="branch_text").Value);
+                editor.FieldForTest("child_label").Text="义子";await editor.SaveForTest("child_label");await w.SelectForTest(child.PersonId,child.PlacementId);
+                editor=Assert.IsType<V1PlacementAnnotationsEditor>(w.AnnotationEditorForTest);for(var i=0;i<500&&!editor.LoadedForTest;i++)await Task.Delay(10);Assert.Equal("义子",editor.DisplayedChildLabelForTest);
+            }
+            finally { w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Panel_width_switch_preserves_draft_and_applies_to_spouse()
+    {
+        var sample=await IsolatedSample.CreateAsync();using var db=sample.Database;var g=sample.GenealogyId;var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var children=new ChildApplication(new IsolatedChildStore(db));
+        var spouses=new SpouseApplication(new IsolatedSpouseStore(db));var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));
+        var archive=new PersonArchiveApplication(new IsolatedPersonArchiveStore(db));
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"虚构父",1));
+        var spouse=await spouses.AddAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"虚构配偶"));
+        await RunSta(async()=>
+        {
+            var w=new V1FirstRootWindow(roots,g,l,"林",children,spouses,profiles,archive:archive,portraits:new IsolatedPortraitStore(db));w.Show();
+            try
+            {
+                await w.ReadyForTest;await w.SelectForTest(root.PersonId,root.PlacementId);
+                var editor=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
+                for(var i=0;i<500&&!editor.LoadedForTest;i++)await Task.Delay(10);
+                Assert.True(editor.LoadedForTest);Assert.False(editor.ExpandedForTest);
+                editor.FieldForTest("birth_time").Text="虚构日期";
+                w.SetPanelExpandedForTest(true);Assert.True(editor.ExpandedForTest);Assert.True(w.PanelWidthForTest>300);
+                Assert.Equal("虚构日期",editor.FieldForTest("birth_time").Text);Assert.False(w.CanCloseForOwner());
+                await editor.SaveForTest("birth_time");w.SetPanelExpandedForTest(false);
+                Assert.False(editor.ExpandedForTest);Assert.Equal(300,w.PanelWidthForTest);
+                w.SetPanelExpandedForTest(true);await w.SelectSpouseForTest(spouse.PersonId,root.PersonId,root.PlacementId);
+                var spouseEditor=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
+                for(var i=0;i<500&&!spouseEditor.LoadedForTest;i++)await Task.Delay(10);
+                Assert.True(spouseEditor.LoadedForTest);Assert.True(spouseEditor.ExpandedForTest);
+                Assert.Equal("虚构日期",Assert.Single(await archive.ReadAsync(g,l,root.PersonId,root.PlacementId),x=>x.Key=="birth_time").Value);
+            }
+            finally{w.Close();}
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Inline_names_update_canvas_identity_and_reopen_for_person_and_spouse()
+    {
+        var sample=await IsolatedSample.CreateAsync();using var db=sample.Database;var g=sample.GenealogyId;var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var children=new ChildApplication(new IsolatedChildStore(db));var spouses=new SpouseApplication(new IsolatedSpouseStore(db));var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));var archive=new PersonArchiveApplication(new IsolatedPersonArchiveStore(db));
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"旧人物",1));var spouse=await spouses.AddAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"旧配偶"));
+        await RunSta(async()=>
+        {
+            var w=new V1FirstRootWindow(roots,g,l,"林",children,spouses,profiles,archive:archive,portraits:new IsolatedPortraitStore(db));w.Show();
+            try
+            {
+                await w.ReadyForTest;await w.SelectForTest(root.PersonId,root.PlacementId);var e=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
+                for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);Assert.True(e.LoadedForTest);
+                Assert.Equal("旧人物",e.FieldForTest("common_name").Text);Assert.True(e.FieldForTest("common_name").IsReadOnly);
+                e.FieldForTest("recorded_surname").Text="林";e.FieldForTest("genealogy_name").Text="景山";Assert.Equal("林景山",e.FieldForTest("common_name").Text);
+                await using(var c=db.OpenContext())await c.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailUnifiedNameUI BEFORE INSERT ON PersonArchiveReceipts BEGIN SELECT RAISE(ABORT, 'injected'); END");
+                await e.SaveForTest("genealogy_name");Assert.False(w.CanCloseForOwner());Assert.Equal("林景山",e.FieldForTest("common_name").Text);Assert.Equal("旧人物",(await profiles.ReadAsync(g,l,root.PersonId,root.PlacementId)).Name);
+                await using(var c=db.OpenContext())await c.Database.ExecuteSqlRawAsync("DROP TRIGGER FailUnifiedNameUI");
+                await e.SaveForTest("genealogy_name");
+                Assert.Equal("林景山",(await profiles.ReadAsync(g,l,root.PersonId,root.PlacementId)).Name);
+                var rootCard=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is RootNode n && n.PersonId==root.PersonId);
+                Assert.Equal("景山",Assert.IsType<System.Windows.Controls.TextBlock>(rootCard.Child).Text);
+                await w.SelectSpouseForTest(spouse.PersonId,root.PersonId,root.PlacementId);var s=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
+                for(var i=0;i<500&&!s.LoadedForTest;i++)await Task.Delay(10);Assert.True(s.LoadedForTest);
+                s.FieldForTest("recorded_surname").Text="林";s.FieldForTest("genealogy_name").Text="婉";await s.SaveForTest("genealogy_name");Assert.Equal("林婉",(await profiles.ReadAsync(g,l,spouse.PersonId,root.PlacementId)).Name);
+                var spouseCard=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is SpouseNode n && n.PersonId==spouse.PersonId);
+                Assert.Equal("林婉",Assert.IsType<System.Windows.Controls.TextBlock>(spouseCard.Child).Text);
+                await w.SelectForTest(root.PersonId,root.PlacementId);e=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);Assert.Equal("林景山",e.FieldForTest("common_name").Text);
+            }
+            finally{w.Close();}
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Child_labels_default_to_the_actual_position_without_writing_annotations()
+    {
+        var sample=await IsolatedSample.CreateAsync();using var db=sample.Database;var g=sample.GenealogyId;var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var children=new ChildApplication(new IsolatedChildStore(db));var spouses=new SpouseApplication(new IsolatedSpouseStore(db));var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));var annotations=new IsolatedPlacementAnnotationStore(db);var succession=new SuccessionApplication(new IsolatedSuccessionStore(db));var tiao=new TiaoApplication(new IsolatedTiaoStore(db));
+        var father=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"虚构生父",1));var child=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,father.PersonId,father.PlacementId,RootNameMode.Named,"虚构子",0,2,1));
+        var heirParent=Guid.NewGuid();var heirPlace=Guid.NewGuid();var tiaoParent=Guid.NewGuid();var tiaoPlace=Guid.NewGuid();
+        await using(var c=db.OpenContext()){var a=new Person(heirParent,l,"虚构嗣父",PersonSex.Male);a.SetGeneration(1);var b=new Person(tiaoParent,l,"虚构祧父",PersonSex.Male);b.SetGeneration(1);c.People.AddRange(a,b);c.Placements.AddRange(new Placement(heirPlace,l,heirParent),new Placement(tiaoPlace,l,tiaoParent));await c.SaveChangesAsync();}
+        var sp=await succession.PreviewAsync(g,l,child.PersonId,child.PlacementId,heirPlace);var heir=await succession.CreateAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,heirPlace,sp.Evidence));
+        var tp=await tiao.PreviewAsync(g,l,child.PersonId,child.PlacementId,tiaoPlace);var tiaoResult=await tiao.CreateAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,tiaoPlace,Array.Empty<Guid>(),tp.Evidence));
+        await RunSta(async()=>
+        {
+            var w=new V1FirstRootWindow(roots,g,l,"冯",children,spouses,profiles,succession:succession,tiao:tiao,annotations:annotations);w.Show();
+            try
+            {
+                await w.ReadyForTest;
+                foreach(var (place,label) in new[]{(child.PlacementId,"生子"),(heir.HeirPlacementId,"嗣子"),(tiaoResult.PlacementId,"祧子")})
+                {
+                    await w.SelectForTest(child.PersonId,place);var e=Assert.IsType<V1PlacementAnnotationsEditor>(w.AnnotationEditorForTest);for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);
+                    Assert.True(e.LoadedForTest);Assert.Equal(label,e.DisplayedChildLabelForTest);Assert.DoesNotContain(await annotations.ReadAsync(g,l,child.PersonId,place),x=>x.Key=="child_label");
+                }
+            }
+            finally{w.Close();}
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Legacy_aliases_are_visible_in_one_field_and_preserved_after_edit()
+    {
+        var sample=await IsolatedSample.CreateAsync();using var db=sample.Database;var g=sample.GenealogyId;var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var spouses=new SpouseApplication(new IsolatedSpouseStore(db));var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));var archive=new PersonArchiveApplication(new IsolatedPersonArchiveStore(db));
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"虚构人物",1));
+        await archive.UpdateAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,"other_aliases","旧别名",0));
+        await archive.UpdateAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,"courtesy_name","虚构字",0));
+        await RunSta(async()=>
+        {
+            var w=new V1FirstRootWindow(roots,g,l,"冯",spouses:spouses,profiles:profiles,archive:archive,portraits:new IsolatedPortraitStore(db));w.Show();
+            try
+            {
+                await w.ReadyForTest;await w.SelectForTest(root.PersonId,root.PlacementId);var e=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
+                for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);Assert.True(e.LoadedForTest);
+                Assert.Contains("旧别名",e.FieldForTest("other_aliases").Text);Assert.Contains("字：虚构字",e.FieldForTest("other_aliases").Text);
+                e.FieldForTest("other_aliases").Text += "\n新增别名";await e.SaveForTest("other_aliases");
+                var rows=await archive.ReadAsync(g,l,root.PersonId,root.PlacementId);Assert.True(Assert.Single(rows,x=>x.Key=="other_aliases").LegacyAliasesMerged);Assert.Equal("虚构字",Assert.Single(rows,x=>x.Key=="courtesy_name").Value);
+                await w.SelectForTest(root.PersonId,root.PlacementId);e=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);
+                Assert.Equal(1,e.FieldForTest("other_aliases").Text.Split("字：虚构字").Length-1);Assert.Contains("新增别名",e.FieldForTest("other_aliases").Text);
+            }
+            finally{w.Close();}
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Portrait_picture_control_removes_only_the_fictional_portrait_reference()
+    {
+        var sample=await IsolatedSample.CreateAsync();using var db=sample.Database;var g=sample.GenealogyId;var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var spouses=new SpouseApplication(new IsolatedSpouseStore(db));var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));var archive=new PersonArchiveApplication(new IsolatedPersonArchiveStore(db));var portraits=new IsolatedPortraitStore(db);
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"虚构人物",1));
+        await RunSta(async()=>
+        {
+            var image=System.Windows.Media.Imaging.BitmapSource.Create(1,1,96,96,System.Windows.Media.PixelFormats.Bgra32,null,new byte[]{0,0,0,255},4);var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));using var stream=new MemoryStream();encoder.Save(stream);
+            var token=await portraits.CopyAsync(stream.ToArray());await archive.UpdateAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,"portrait",token,0));
+            var w=new V1FirstRootWindow(roots,g,l,"冯",spouses:spouses,profiles:profiles,archive:archive,portraits:portraits);w.Show();
+            try
+            {
+                await w.ReadyForTest;await w.SelectForTest(root.PersonId,root.PlacementId);var e=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);Assert.True(e.LoadedForTest);
+                var choose=Assert.IsType<System.Windows.Controls.Button>(e.PhotoChooseForTest);Assert.IsType<System.Windows.Controls.Grid>(choose.Content);var clear=Assert.IsType<System.Windows.Controls.Button>(e.PhotoClearForTest);Assert.Equal("×",clear.Content);
+                clear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                for(var i=0;i<500 && Assert.Single(await archive.ReadAsync(g,l,root.PersonId,root.PlacementId),x=>x.Key=="portrait").Value!="";i++)await Task.Delay(10);
+                Assert.Equal("",Assert.Single(await archive.ReadAsync(g,l,root.PersonId,root.PlacementId),x=>x.Key=="portrait").Value);Assert.NotEmpty(await portraits.ReadAsync(token));
+            }
+            finally{w.Close();}
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task Inline_sex_radio_buttons_save_through_profile_rules()
+    {
+        var sample=await IsolatedSample.CreateAsync();using var db=sample.Database;var g=sample.GenealogyId;var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var spouses=new SpouseApplication(new IsolatedSpouseStore(db));var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));var archive=new PersonArchiveApplication(new IsolatedPersonArchiveStore(db));
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"虚构人物",1));
+        await RunSta(async()=>
+        {
+            var w=new V1FirstRootWindow(roots,g,l,"林",spouses:spouses,profiles:profiles,archive:archive,portraits:new IsolatedPortraitStore(db));w.Show();
+            try
+            {
+                await w.ReadyForTest;await w.SelectForTest(root.PersonId,root.PlacementId);var e=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
+                for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);Assert.True(e.LoadedForTest);
+                var grid=Assert.IsType<System.Windows.Controls.Grid>(e.SexSelectorForTest);var radios=grid.Children.OfType<System.Windows.Controls.RadioButton>().ToArray();
+                Assert.Equal(new[]{"男","女"},radios.Select(x=>x.Content.ToString()).ToArray());radios[1].IsChecked=true;
+                for(var i=0;i<500&&(await profiles.ReadAsync(g,l,root.PersonId,root.PlacementId)).Sex!=PersonSex.Female;i++)await Task.Delay(10);
+                Assert.Equal(PersonSex.Female,(await profiles.ReadAsync(g,l,root.PersonId,root.PlacementId)).Sex);
+            }
+            finally{w.Close();}
+        });
+    }
+
     private static async Task RunSta(Func<Task> action)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

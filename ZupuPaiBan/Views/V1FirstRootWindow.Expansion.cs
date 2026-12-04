@@ -109,7 +109,7 @@ public sealed partial class V1FirstRootWindow
 
     private async Task BeginChildInputAsync()
     {
-        if (_saving || HasPending || _input is not null || _profileDirty || _pendingExpansion is not null || _personId is not Guid person || _placementId is not Guid place) return;
+        if (_selectedSpouseId is not null || _saving || HasPending || _input is not null || _profileDirty || _pendingExpansion is not null || _personId is not Guid person || _placementId is not Guid place) return;
         var lineage = _lineage;
         var selected = _childNodes.FirstOrDefault(x => x.PersonId == person && x.PlacementId == place && x.PositionKind == PuJiang.V1.Application.ChildPositionKind.Tiao);
         if (selected is { TiaoSourcePlacementId: Guid source })

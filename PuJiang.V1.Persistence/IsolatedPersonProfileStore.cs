@@ -50,6 +50,8 @@ public sealed class IsolatedPersonProfileStore(IsolatedTestDatabase database) : 
         }
         var (person, place) = await Load(db, command.GenealogyId, command.LineageId, command.PersonId, command.PlacementId, cancellationToken);
         if (person.Name != command.ExpectedName || person.Sex != command.ExpectedSex) throw new InvalidOperationException("人物资料已变化，请重新读取。");
+        if (person.Name != command.Name && await db.PersonArchiveEntries.AnyAsync(x => x.LineageId == command.LineageId && x.PersonId == command.PersonId && (x.Key == "recorded_surname" || x.Key == "genealogy_name"), cancellationToken))
+            throw new InvalidOperationException("人物已有姓氏和谱名，请通过统一姓名操作修改。");
         if (person.Sex != command.Sex)
         {
             var positionCount = await db.Placements.CountAsync(x => x.LineageId == command.LineageId && x.PersonId == person.Id, cancellationToken);
