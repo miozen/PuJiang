@@ -1162,6 +1162,60 @@ public sealed class V1FirstRootWindowTests
     }
 
     [Fact, Trait("Category", "UI")]
+    public async Task Existing_unmarked_lineage_keeps_its_previous_open_state()
+    {
+        var (db, g, l) = await CreateAsync(); using var owned = db;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db)); var children = new ChildApplication(new IsolatedChildStore(db));
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"冯旧根",1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"冯旧子",0,2,1));
+        await children.ExecuteAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,RootNameMode.Named,"冯旧孙",0,3,2));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots,g,l,"冯",children,expansion:new IsolatedExpansionStore(db)); w.Show();
+            try { await w.ReadyForTest; Assert.Null(w.FocusForTest.Placement); Assert.Equal(2,w.ChildCountForTest); Assert.False(w.CollapsedForTest(child.PlacementId)); }
+            finally { w.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
+    public async Task New_lineage_selects_root_and_selection_expands_only_its_children_without_collapsing_other_branches()
+    {
+        var sample = await IsolatedSample.CreateAsync(); using var db = sample.Database; var g = sample.GenealogyId; var l = sample.LineageId;
+        var roots = new FirstRootApplication(new IsolatedFirstRootStore(db));
+        var children = new ChildApplication(new IsolatedChildStore(db));
+        var expansion = new IsolatedExpansionStore(db);
+        var search = new SearchLocationApplication(new IsolatedSearchLocationStore(db));
+        var root = await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"冯首节点",1));
+        var child = await children.ExecuteAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"冯甲",0,2,1));
+        var sibling = await children.ExecuteAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"冯乙",0,2,1));
+        var grandchild = await children.ExecuteAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,RootNameMode.Named,"冯甲子",0,3,2));
+        var great = await children.ExecuteAsync(new(Guid.NewGuid(),g,l,grandchild.PersonId,grandchild.PlacementId,RootNameMode.Named,"冯甲孙",0,4,3));
+        await RunSta(async () =>
+        {
+            var w = new V1FirstRootWindow(roots,g,l,"冯",children,search:search,expansion:expansion); w.Show();
+            try
+            {
+                await w.ReadyForTest;
+                Assert.Equal(root.PlacementId,w.FocusForTest.Placement);
+                Assert.False(w.CollapsedForTest(root.PlacementId)); Assert.True(w.CollapsedForTest(child.PlacementId));
+                Assert.Equal(2,w.ChildCountForTest);
+                await w.SelectCanvasPositionForTest(child.PersonId,child.PlacementId);
+                Assert.Equal(child.PlacementId,w.FocusForTest.Placement); Assert.False(w.CollapsedForTest(child.PlacementId));
+                Assert.True(w.CollapsedForTest(grandchild.PlacementId)); Assert.Equal(3,w.ChildCountForTest);
+                await w.SelectCanvasPositionForTest(sibling.PersonId,sibling.PlacementId);
+                Assert.False(w.CollapsedForTest(child.PlacementId)); Assert.Equal(3,w.ChildCountForTest);
+                await w.SearchForTest("甲子"); await w.LocateSearchForTest(Assert.Single(w.SearchResultsForTest));
+                Assert.Equal(grandchild.PlacementId,w.FocusForTest.Placement); Assert.False(w.CollapsedForTest(grandchild.PlacementId));
+                Assert.Contains(w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>(), x => x.Tag is ChildNode n && n.PlacementId==great.PlacementId);
+            }
+            finally { w.Close(); }
+            var reopened = new V1FirstRootWindow(roots,g,l,"冯",children,search:search,expansion:expansion); reopened.Show();
+            try { await reopened.ReadyForTest; Assert.False(reopened.CollapsedForTest(child.PlacementId)); Assert.False(reopened.CollapsedForTest(grandchild.PlacementId)); }
+            finally { reopened.Close(); }
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
     public async Task Expansion_preserves_draft_and_search_reopens_selected_path()
     {
         var (db, genealogy, lineage) = await CreateAsync(); using var owned = db;
@@ -1586,7 +1640,7 @@ public sealed class V1FirstRootWindowTests
             {
                 await w.ReadyForTest;await w.SelectForTest(root.PersonId,root.PlacementId);var e=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
                 for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);Assert.True(e.LoadedForTest);
-                var grid=Assert.IsType<System.Windows.Controls.Grid>(e.SexSelectorForTest);var radios=grid.Children.OfType<System.Windows.Controls.RadioButton>().ToArray();
+                var panel=Assert.IsAssignableFrom<System.Windows.Controls.Panel>(e.SexSelectorForTest);var radios=panel.Children.OfType<System.Windows.Controls.RadioButton>().ToArray();
                 Assert.Equal(new[]{"男","女"},radios.Select(x=>x.Content.ToString()).ToArray());radios[1].IsChecked=true;
                 for(var i=0;i<500&&(await profiles.ReadAsync(g,l,root.PersonId,root.PlacementId)).Sex!=PersonSex.Female;i++)await Task.Delay(10);
                 Assert.Equal(PersonSex.Female,(await profiles.ReadAsync(g,l,root.PersonId,root.PlacementId)).Sex);

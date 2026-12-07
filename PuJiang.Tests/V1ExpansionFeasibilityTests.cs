@@ -9,6 +9,23 @@ namespace PuJiang.Tests;
 public sealed class V1ExpansionFeasibilityTests
 {
     [Fact]
+    public async Task New_lineage_default_initialization_rolls_back_on_failure_and_is_idempotent()
+    {
+        var sample=await IsolatedSample.CreateAsync(); using var db=sample.Database; var g=sample.GenealogyId; var l=sample.LineageId;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db)); var children=new ChildApplication(new IsolatedChildStore(db));
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"冯根",1));
+        var child=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"冯子",0,2,1));
+        var store=new IsolatedExpansionStore(db);
+        await using(var c=db.OpenContext()) await c.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailDefaultExpansion BEFORE INSERT ON ExpansionStates BEGIN SELECT RAISE(ABORT, 'injected'); END");
+        await Assert.ThrowsAnyAsync<Exception>(()=>store.InitializeNewLineageAsync(g,l,"horizontal"));
+        Assert.Equal(0,(await store.ReadAsync(g,l,"horizontal")).Revision); Assert.Empty(await store.ReadCollapsedAsync(g,l,"horizontal"));
+        await using(var c=db.OpenContext()) await c.Database.ExecuteSqlRawAsync("DROP TRIGGER FailDefaultExpansion");
+        Assert.Equal(root.PlacementId,await store.InitializeNewLineageAsync(g,l,"horizontal"));
+        Assert.Equal(1,(await store.ReadAsync(g,l,"horizontal")).Revision); Assert.Contains(child.PlacementId,await store.ReadCollapsedAsync(g,l,"horizontal"));
+        Assert.Null(await store.InitializeNewLineageAsync(g,l,"horizontal"));
+    }
+
+    [Fact]
     public async Task Isolated_state_receipt_survives_reopen_and_rejects_other_payload()
     {
         var sample = await IsolatedSample.CreateAsync();

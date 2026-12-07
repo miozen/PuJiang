@@ -20,6 +20,7 @@ public sealed record IsolatedSample(IsolatedTestDatabase Database, Guid Genealog
         await using var transaction = await context.Database.BeginTransactionAsync();
         context.Genealogies.Add(new Genealogy(genealogy, "虚构修谱项目", "冯"));
         context.Lineages.Add(new Lineage(lineage, genealogy, "虚构空谱系"));
+        context.ExpansionVersions.Add(new ExpansionVersion { GenealogyId = genealogy, LineageId = lineage, ViewMode = "horizontal", Revision = 0 });
         await context.SaveChangesAsync();
         await transaction.CommitAsync();
         return new IsolatedSample(database, genealogy, lineage, "冯");

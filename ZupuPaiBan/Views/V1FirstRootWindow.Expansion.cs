@@ -107,6 +107,20 @@ public sealed partial class V1FirstRootWindow
         return await PersistExpansionAsync(changes, () => Task.CompletedTask, retryAction);
     }
 
+    private async Task SelectCanvasPositionAsync(Guid person, Guid place)
+    {
+        if (_input is not null || HasPending || _saving || _profileDirty || _navigation) return;
+        if (_personId == person && _placementId == place && _selectedSpouseId is null && _expansionSnapshot?.Collapsed.Contains(place) != true) return;
+        var lineage = _lineage; var oldPerson = _personId; var oldPlace = _placementId;
+        if (!await ExpandPathAsync(place, true, () => SelectCanvasPositionAsync(person, place))) return;
+        if (_lineage != lineage || _personId != oldPerson || _placementId != oldPlace ||
+            !_rootNodes.Any(x => x.PersonId == person && x.PlacementId == place) && !_childNodes.Any(x => x.PersonId == person && x.PlacementId == place)) return;
+        _selectedSpouseId = null; _personId = person; _placementId = place; UpdateSelection();
+        await RefreshFamilyDetailsAsync(); RenderCanvas();
+    }
+
+    internal Task SelectCanvasPositionForTest(Guid person, Guid place) => SelectCanvasPositionAsync(person, place);
+
     private async Task BeginChildInputAsync()
     {
         if (_selectedSpouseId is not null || _saving || HasPending || _input is not null || _profileDirty || _pendingExpansion is not null || _personId is not Guid person || _placementId is not Guid place) return;

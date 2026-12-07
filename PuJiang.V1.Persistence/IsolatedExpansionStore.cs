@@ -51,6 +51,25 @@ public sealed class IsolatedExpansionStore(IsolatedTestDatabase database)
     public async Task<HashSet<Guid>> ReadCollapsedAsync(Guid genealogy, Guid lineage, string viewMode)
         => (await ReadAsync(genealogy, lineage, viewMode)).Collapsed;
 
+    // Only a marker written when a new lineage is created opts into the new default.
+    // Existing lineages with no saved version retain their former all-open state.
+    public async Task<Guid?> InitializeNewLineageAsync(Guid genealogy, Guid lineage, string viewMode)
+    {
+        await using var db = database.OpenContext();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        if (!await db.Lineages.AnyAsync(x => x.Id == lineage && x.GenealogyId == genealogy)) throw new InvalidOperationException("谱系已失效。");
+        var version = await db.ExpansionVersions.SingleOrDefaultAsync(x => x.GenealogyId == genealogy && x.LineageId == lineage && x.ViewMode == viewMode);
+        if (version is null || version.Revision != 0) return null;
+        var roots = await db.Placements.Where(x => x.LineageId == lineage && x.ParentPlacementId == null).Select(x => x.Id).Take(2).ToListAsync();
+        if (roots.Count != 1) return null; // no root yet, or ambiguous legacy structure
+        var changed = await db.ExpansionVersions.Where(x => x.GenealogyId == genealogy && x.LineageId == lineage && x.ViewMode == viewMode && x.Revision == 0)
+            .ExecuteUpdateAsync(x => x.SetProperty(v => v.Revision, 1));
+        if (changed != 1) throw new InvalidOperationException("展开状态已变化，请重新读取。");
+        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO ExpansionStates (GenealogyId, LineageId, ViewMode, PlacementId, Collapsed) SELECT {genealogy}, {lineage}, {viewMode}, Id, 1 FROM Placements WHERE LineageId = {lineage} AND ParentPlacementId IS NOT NULL");
+        await tx.CommitAsync();
+        return roots[0];
+    }
+
     public async Task<ExpansionSnapshot> ReadAsync(Guid genealogy, Guid lineage, string viewMode)
     {
         await using var db = database.OpenContext();

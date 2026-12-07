@@ -487,6 +487,15 @@ public sealed partial class V1FirstRootWindow : Window
         var result = await _app.ReadAsync(_genealogy, _lineage);
         var children = _children is null ? Array.Empty<ChildNode>() : await _children.ReadAsync(_genealogy, _lineage);
         _rootNodes = result.Nodes; _childNodes = children;
+        if (_expansion is not null && await _expansion.IsSupportedAsync())
+        {
+            var firstRoot = await _expansion.InitializeNewLineageAsync(_genealogy, _lineage, ExpansionView);
+            if (firstRoot is Guid rootPlace && _personId is null && _placementId is null)
+            {
+                var root = _rootNodes.Single(x => x.PlacementId == rootPlace);
+                _personId = root.PersonId; _placementId = root.PlacementId;
+            }
+        }
         await LoadExpansionAsync();
         _orderSnapshots.Clear(); _orderIssues.Clear();
         if (_childOrders is not null) foreach (var group in children.GroupBy(x => x.ParentPlacementId))
@@ -605,7 +614,7 @@ public sealed partial class V1FirstRootWindow : Window
                 Canvas.SetLeft(fold, junctionX - fold.Width / 2); Canvas.SetTop(fold, junctionY - fold.Height / 2); Panel.SetZIndex(fold, 2); _canvas.Children.Add(fold);
                 fold.Click += async (_, _) => { try { await ToggleExpansionAsync(node.Placement); } catch (Exception error) { _status.Text = $"展开操作失败：{error.Message}"; } };
             }
-            card.MouseLeftButtonDown += async (_, e) => { e.Handled = true; if (_input is not null || HasPending || _saving || _profileDirty || (_personId==node.Person && _placementId==node.Placement && _selectedSpouseId is null)) return; _selectedSpouseId = null; _personId = node.Person; _placementId = node.Placement; UpdateSelection(); await RefreshFamilyDetailsAsync(); RenderCanvas(); };
+            card.MouseLeftButtonDown += async (_, e) => { e.Handled = true; await SelectCanvasPositionAsync(node.Person, node.Placement); };
             if (node.Original is ChildNode orderChild && _childOrders is not null && _orderSnapshots.TryGetValue(orderChild.ParentPlacementId, out var orderSnapshot))
             {
                 card.AllowDrop=true;

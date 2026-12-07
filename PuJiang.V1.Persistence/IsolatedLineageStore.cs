@@ -43,6 +43,9 @@ public sealed class IsolatedLineageStore(IsolatedTestDatabase database) : ILinea
         if (string.IsNullOrWhiteSpace(project.Surname)) throw new InvalidOperationException("项目主姓氏尚未填写，请先完善项目资料。");
         var line = new Lineage(Guid.NewGuid(), project.Id, command.Name); line.SetInformation(command.Category, command.Region, command.Topic, command.Hall, command.Notes);
         db.Lineages.Add(line); db.LineageCreateReceipts.Add(new() { OperationId=command.OperationId, GenealogyId=project.Id, LineageId=line.Id, Name=command.Name, Category=command.Category, Region=command.Region, Topic=command.Topic, Hall=command.Hall, Notes=command.Notes });
+        var expansionTables = await db.Database.SqlQuery<int>($"SELECT COUNT(*) AS Value FROM sqlite_master WHERE type = 'table' AND name IN ('ExpansionStates', 'ExpansionReceipts', 'ExpansionVersions')").SingleAsync(ct);
+        if (expansionTables is not 0 and not 3) throw new InvalidDataException("展开状态结构不完整，已保留原始样本。");
+        if (expansionTables == 3) db.ExpansionVersions.Add(new ExpansionVersion { GenealogyId=project.Id, LineageId=line.Id, ViewMode="horizontal", Revision=0 });
         db.LineageActivities.Add(new() { Id=Guid.NewGuid(), LineageId=line.Id, OperationId=command.OperationId, Kind="创建谱系", Detail=command.Name, OccurredAt=DateTimeOffset.UtcNow });
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return line.Id;
     }

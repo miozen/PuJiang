@@ -109,7 +109,7 @@ public sealed partial class V1FirstRootWindow
                 if (version != _searchVersion || lineage != _lineage) return;
                 if (_personId != oldPerson || _placementId != oldPlace) { if (_personId is null && _placementId is null) _status.Text = "原选中位置已失效，请重新搜索。"; return; }
                 if (!_rootNodes.Any(x => x.PersonId == selected.PersonId && x.PlacementId == selected.PlacementId) && !_childNodes.Any(x => x.PersonId == selected.PersonId && x.PlacementId == selected.PlacementId)) throw new InvalidOperationException("目标位置已失效。");
-                if (!await ExpandPathAsync(selected.PlacementId, false, LocateSearchResultAsync)) return;
+                if (!await ExpandPathAsync(selected.PlacementId, true, LocateSearchResultAsync)) return;
                 if (version != _searchVersion || lineage != _lineage || _personId != oldPerson || _placementId != oldPlace) return;
                 await ReloadCoreAsync();
                 if (version != _searchVersion || lineage != _lineage || _personId != oldPerson || _placementId != oldPlace || !PlacementTopology().Visible(_expansionSnapshot?.Collapsed ?? new HashSet<Guid>()).Contains(selected.PlacementId)) throw new InvalidOperationException("目标路径已变化。");
