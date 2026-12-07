@@ -75,7 +75,8 @@ public sealed class IsolatedFirstRootStore(IsolatedTestDatabase database) : IFir
                            where placement.LineageId == lineageId && placement.ParentPlacementId == null
                            select new RootNode(person.Id, placement.Id, person.Name, person.ExplicitGeneration, person.Title, person.Notes)).ToListAsync(cancellationToken);
         var references = await db.Successions.AsNoTracking().Where(x => x.LineageId == lineageId).Select(x => new { x.BirthPlacementId, x.HeirPlacementId }).ToListAsync(cancellationToken);
-        nodes = nodes.Select(x => x with { IsBirthReference = references.Any(r => r.BirthPlacementId == x.PlacementId), IsHeirPosition = references.Any(r => r.HeirPlacementId == x.PlacementId) }).ToList();
+        var displayNames = await PersonDisplayNames.ReadAsync(db, lineageId, cancellationToken);
+        nodes = nodes.Select(x => x with { IsBirthReference = references.Any(r => r.BirthPlacementId == x.PlacementId), IsHeirPosition = references.Any(r => r.HeirPlacementId == x.PlacementId), GenealogyName = PersonDisplayNames.GenealogyName(displayNames, x.PersonId, x.Name) }).ToList();
         await tx.CommitAsync(cancellationToken);
         return new RootProjection(genealogyId, lineageId, nodes.AsReadOnly());
     }

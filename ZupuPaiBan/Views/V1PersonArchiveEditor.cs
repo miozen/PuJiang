@@ -27,7 +27,7 @@ internal sealed class V1PersonArchiveEditor : UserControl
     private readonly Guid _g, _l, _person, _placement;
     private string _displayName;
     private readonly UIElement? _sexSelector;
-    private readonly Action<string>? _nameChanged;
+    private readonly Action<string, string>? _nameChanged;
     private readonly StackPanel _fields = new() { Margin = new Thickness(0, 6, 0, 0) };
     private readonly StackPanel _extra = new() { Margin = new Thickness(14, 6, 0, 0), Visibility = Visibility.Collapsed };
     private readonly ColumnDefinition _extraColumn = new() { Width = new GridLength(0) };
@@ -58,7 +58,7 @@ internal sealed class V1PersonArchiveEditor : UserControl
         ("卒葬资料", "death_time", "去世时间", false), ("卒葬资料", "burial_place", "卒葬地", false), ("卒葬资料", "burial_description", "卒葬描述", true),
         ("其他资料", "biography_summary", "传记简介", true), ("其他资料", "lineage_note", "世系备注", true), ("其他资料", "end_note", "末尾备注", true)
     ];
-    public V1PersonArchiveEditor(PersonArchiveApplication app, IsolatedPortraitStore portraits, Guid g, Guid l, Guid person, Guid placement, string? displayName = null, UIElement? placementFields = null, UIElement? sexSelector = null, Action<string>? nameChanged = null)
+    public V1PersonArchiveEditor(PersonArchiveApplication app, IsolatedPortraitStore portraits, Guid g, Guid l, Guid person, Guid placement, string? displayName = null, UIElement? placementFields = null, UIElement? sexSelector = null, Action<string, string>? nameChanged = null)
     {
         _app = app; _portraits = portraits; _g = g; _l = l; _person = person; _placement = placement; _displayName = displayName ?? ""; _placementFields = placementFields; _sexSelector = sexSelector; _nameChanged = nameChanged;
         var dock = new DockPanel(); DockPanel.SetDock(_status, Dock.Bottom); dock.Children.Add(_status);
@@ -256,7 +256,7 @@ internal sealed class V1PersonArchiveEditor : UserControl
             surname.Saved = command.Surname; surname.Revision = checked(command.SurnameRevision + 1);
             genealogy.Saved = command.GenealogyName; genealogy.Revision = checked(command.GenealogyNameRevision + 1);
             _displayName = command.Surname + command.GenealogyName; _pendingName = null; _unknown = false; _status.Text = ""; _retry.Visibility = Visibility.Collapsed; committed = true;
-            try { _nameChanged?.Invoke(_displayName); } catch (Exception error) { _status.Text = $"姓名已保存，但画布刷新失败：{error.Message}。请重新读取。"; }
+            try { _nameChanged?.Invoke(_displayName, command.GenealogyName); } catch (Exception error) { _status.Text = $"姓名已保存，但画布刷新失败：{error.Message}。请重新读取。"; }
         }
         finally { surname.Input.IsReadOnly = genealogy.Input.IsReadOnly = false; _saving = false; if (committed && _deferred.FirstOrDefault() is Editor next) _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(async () => await Save(next))); }
     }

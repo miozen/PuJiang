@@ -154,6 +154,7 @@ public sealed class IsolatedChildStore(IsolatedTestDatabase database) : IChildSt
         var relations = await db.BiologicalParents.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(cancellationToken);
         var successions = await db.Successions.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(cancellationToken);
         var tiaos = await db.TiaoSuccessions.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(cancellationToken);
+        var displayNames = await PersonDisplayNames.ReadAsync(db, lineageId, cancellationToken);
         var nodes = new List<ChildNode>();
         foreach (var p in placements)
         {
@@ -166,7 +167,7 @@ public sealed class IsolatedChildStore(IsolatedTestDatabase database) : IChildSt
                 throw new InvalidOperationException("父子关系与位置不一致，无法读取子女。");
             var mother = relations.SingleOrDefault(x => x.ChildId == p.Id && x.Role == ParentRole.Mother);
             if (p.MotherExplicitlyCleared && mother is not null) throw new InvalidOperationException("生母清空状态与关系不一致，请先核实。");
-            nodes.Add(new(p.Id, p.PlacementId, p.ParentPlacementId, p.Name, p.Position, heir ? succession!.Id : tiao?.Id ?? father!.Id, mother?.ParentId, p.MotherExplicitlyCleared, p.Sex, p.ExplicitGeneration, heir ? ChildPositionKind.Succession : tiao is not null ? ChildPositionKind.Tiao : succession is null ? ChildPositionKind.Ordinary : ChildPositionKind.BirthReference, succession?.Id, tiao?.SourcePlacementId));
+            nodes.Add(new(p.Id, p.PlacementId, p.ParentPlacementId, p.Name, p.Position, heir ? succession!.Id : tiao?.Id ?? father!.Id, mother?.ParentId, p.MotherExplicitlyCleared, p.Sex, p.ExplicitGeneration, heir ? ChildPositionKind.Succession : tiao is not null ? ChildPositionKind.Tiao : succession is null ? ChildPositionKind.Ordinary : ChildPositionKind.BirthReference, succession?.Id, tiao?.SourcePlacementId, PersonDisplayNames.GenealogyName(displayNames, p.Id, p.Name)));
         }
         await tx.CommitAsync(cancellationToken); return nodes.AsReadOnly();
     }

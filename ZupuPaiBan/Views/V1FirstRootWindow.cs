@@ -570,7 +570,8 @@ public sealed partial class V1FirstRootWindow : Window
         {
             var node = byPlace[item.PersonId];
             if (previewChild && node.Placement == _draftId) { _draftLocation = new Point(item.X + 20, item.Y + 50); continue; }
-            var visibleName = node.Name.Length == 0 ? "" : node.Name.StartsWith(_surname, StringComparison.Ordinal) ? node.Name[_surname.Length..] : node.Name;
+            var recordedName = node.Original switch { RootNode root => root.GenealogyName, ChildNode child => child.GenealogyName, _ => null };
+            var visibleName = recordedName ?? (node.Name.Length == 0 ? "" : node.Name.StartsWith(_surname, StringComparison.Ordinal) ? node.Name[_surname.Length..] : node.Name);
             if (node.Original is ChildNode { PositionKind: ChildPositionKind.BirthReference }) visibleName += "（出嗣）";
             if (node.Original is RootNode { IsBirthReference: true }) visibleName += "（出生引用）";
             if (node.Original is RootNode { IsHeirPosition: true }) visibleName += "（已拆嗣位）";
@@ -1019,18 +1020,17 @@ public sealed partial class V1FirstRootWindow : Window
         var expectedName = profile.Name;
         if (_archive is not null && _portraits is not null)
         {
-            var sexChoices = new Grid { Margin = new Thickness(0, 4, 0, 4) };
-            sexChoices.ColumnDefinitions.Add(new ColumnDefinition()); sexChoices.ColumnDefinitions.Add(new ColumnDefinition());
-            var male = new RadioButton { Content = "男", IsChecked = profile.Sex == PersonSex.Male, HorizontalAlignment = HorizontalAlignment.Center };
-            var female = new RadioButton { Content = "女", IsChecked = profile.Sex == PersonSex.Female, HorizontalAlignment = HorizontalAlignment.Center };
-            Grid.SetColumn(female, 1); sexChoices.Children.Add(male); sexChoices.Children.Add(female);
+            var sexChoices = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 4) };
+            var male = new RadioButton { Content = "男", IsChecked = profile.Sex == PersonSex.Male, Margin = new Thickness(0, 0, 20, 0) };
+            var female = new RadioButton { Content = "女", IsChecked = profile.Sex == PersonSex.Female };
+            sexChoices.Children.Add(male); sexChoices.Children.Add(female);
             male.Checked += (_, _) => sex.SelectedItem = PersonSex.Male;
             female.Checked += (_, _) => sex.SelectedItem = PersonSex.Female;
-            void NameChanged(string value)
+            void NameChanged(string value, string genealogyName)
             {
                 expectedName = value; name.Text = value;
-                _rootNodes = _rootNodes.Select(x => x.PersonId == profile.PersonId ? x with { Name = value } : x).ToArray();
-                _childNodes = _childNodes.Select(x => x.PersonId == profile.PersonId ? x with { Name = value } : x).ToArray();
+                _rootNodes = _rootNodes.Select(x => x.PersonId == profile.PersonId ? x with { Name = value, GenealogyName = genealogyName } : x).ToArray();
+                _childNodes = _childNodes.Select(x => x.PersonId == profile.PersonId ? x with { Name = value, GenealogyName = genealogyName } : x).ToArray();
                 _visibleSpouses = _visibleSpouses.Select(x => x.PersonId == profile.PersonId ? x with { Name = value } : x).ToArray();
                 _details.Text = "姓名：" + value + (_selectedSpouseId == profile.PersonId ? "（配偶）" : ""); RenderCanvas();
                 if (_profileDirty && _saveCurrentEditor is not null) _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(async () => await _saveCurrentEditor()));

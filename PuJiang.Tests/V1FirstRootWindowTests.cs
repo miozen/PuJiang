@@ -1464,7 +1464,9 @@ public sealed class V1FirstRootWindowTests
     {
         var sample=await IsolatedSample.CreateAsync();using var db=sample.Database;var g=sample.GenealogyId;var l=sample.LineageId;
         var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var children=new ChildApplication(new IsolatedChildStore(db));var spouses=new SpouseApplication(new IsolatedSpouseStore(db));var profiles=new PersonProfileApplication(new IsolatedPersonProfileStore(db));var archive=new PersonArchiveApplication(new IsolatedPersonArchiveStore(db));
-        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"旧人物",1));var spouse=await spouses.AddAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"旧配偶"));
+        var root=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"旧人物",1));
+        var child=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"旧子女",0,2,1));var spouse=await spouses.AddAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"旧配偶"));
+        await archive.UpdateNameAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,"陈","景子","旧子女",0,0));
         await RunSta(async()=>
         {
             var w=new V1FirstRootWindow(roots,g,l,"林",children,spouses,profiles,archive:archive,portraits:new IsolatedPortraitStore(db));w.Show();
@@ -1473,12 +1475,12 @@ public sealed class V1FirstRootWindowTests
                 await w.ReadyForTest;await w.SelectForTest(root.PersonId,root.PlacementId);var e=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
                 for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);Assert.True(e.LoadedForTest);
                 Assert.Equal("旧人物",e.FieldForTest("common_name").Text);Assert.True(e.FieldForTest("common_name").IsReadOnly);
-                e.FieldForTest("recorded_surname").Text="林";e.FieldForTest("genealogy_name").Text="景山";Assert.Equal("林景山",e.FieldForTest("common_name").Text);
+                e.FieldForTest("recorded_surname").Text="陈";e.FieldForTest("genealogy_name").Text="景山";Assert.Equal("陈景山",e.FieldForTest("common_name").Text);
                 await using(var c=db.OpenContext())await c.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailUnifiedNameUI BEFORE INSERT ON PersonArchiveReceipts BEGIN SELECT RAISE(ABORT, 'injected'); END");
-                await e.SaveForTest("genealogy_name");Assert.False(w.CanCloseForOwner());Assert.Equal("林景山",e.FieldForTest("common_name").Text);Assert.Equal("旧人物",(await profiles.ReadAsync(g,l,root.PersonId,root.PlacementId)).Name);
+                await e.SaveForTest("genealogy_name");Assert.False(w.CanCloseForOwner());Assert.Equal("陈景山",e.FieldForTest("common_name").Text);Assert.Equal("旧人物",(await profiles.ReadAsync(g,l,root.PersonId,root.PlacementId)).Name);
                 await using(var c=db.OpenContext())await c.Database.ExecuteSqlRawAsync("DROP TRIGGER FailUnifiedNameUI");
                 await e.SaveForTest("genealogy_name");
-                Assert.Equal("林景山",(await profiles.ReadAsync(g,l,root.PersonId,root.PlacementId)).Name);
+                Assert.Equal("陈景山",(await profiles.ReadAsync(g,l,root.PersonId,root.PlacementId)).Name);
                 var rootCard=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is RootNode n && n.PersonId==root.PersonId);
                 Assert.Equal("景山",Assert.IsType<System.Windows.Controls.TextBlock>(rootCard.Child).Text);
                 await w.SelectSpouseForTest(spouse.PersonId,root.PersonId,root.PlacementId);var s=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
@@ -1486,7 +1488,12 @@ public sealed class V1FirstRootWindowTests
                 s.FieldForTest("recorded_surname").Text="林";s.FieldForTest("genealogy_name").Text="婉";await s.SaveForTest("genealogy_name");Assert.Equal("林婉",(await profiles.ReadAsync(g,l,spouse.PersonId,root.PlacementId)).Name);
                 var spouseCard=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is SpouseNode n && n.PersonId==spouse.PersonId);
                 Assert.Equal("林婉",Assert.IsType<System.Windows.Controls.TextBlock>(spouseCard.Child).Text);
-                await w.SelectForTest(root.PersonId,root.PlacementId);e=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);Assert.Equal("林景山",e.FieldForTest("common_name").Text);
+                await w.ReloadForTest();
+                rootCard=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is RootNode n && n.PersonId==root.PersonId);
+                Assert.Equal("景山",Assert.IsType<System.Windows.Controls.TextBlock>(rootCard.Child).Text);
+                var childCard=w.CanvasForTest.Children.OfType<System.Windows.Controls.Border>().Single(x=>x.Tag is ChildNode n && n.PersonId==child.PersonId);
+                Assert.Equal("景子",Assert.IsType<System.Windows.Controls.TextBlock>(childCard.Child).Text);
+                await w.SelectForTest(root.PersonId,root.PlacementId);e=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);for(var i=0;i<500&&!e.LoadedForTest;i++)await Task.Delay(10);Assert.Equal("陈景山",e.FieldForTest("common_name").Text);
             }
             finally{w.Close();}
         });
