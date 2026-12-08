@@ -109,7 +109,7 @@ public sealed class V1FirstRootWindowTests
                 var menu = Assert.IsType<System.Windows.Controls.ContextMenu>(card.ContextMenu);
                 Assert.Contains(menu.Items.OfType<System.Windows.Controls.MenuItem>(), x => Equals(x.Header,"挂接此分支"));
                 Assert.False(menu.Items.OfType<System.Windows.Controls.MenuItem>().Single(x => Equals(x.Header,"添加子女")).IsEnabled);
-                await w.SearchForTest("冯子"); Assert.Contains(w.SearchResultsForTest, x => x.PlacementId == child.PlacementId && x.Label.Contains("出生引用"));
+                await w.SearchForTest("冯子"); Assert.Contains(w.SearchResultsForTest, x => x.PlacementId == child.PlacementId && x.PersonId == child.PersonId);
                 branchStore.AfterAttachCommitForTest = () => { branchStore.AfterAttachCommitForTest = null; throw new IOException("响应丢失"); };
                 branchStore.BeforeAttachReceiptForTest = () => throw new IOException("暂不能核实");
                 await w.AttachForTest(child.PersonId,child.PlacementId,newPlace); Assert.Contains("尚未确认",w.StatusForTest);

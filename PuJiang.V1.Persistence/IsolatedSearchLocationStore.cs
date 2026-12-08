@@ -50,11 +50,12 @@ public sealed class IsolatedSearchLocationStore(IsolatedTestDatabase database) :
         var unions = await db.SpouseUnions.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(ct);
         var orders = await db.SpouseOrderEntries.AsNoTracking().Where(x => x.LineageId == lineageId).ToListAsync(ct);
         var results = new List<SearchLocation>();
-        string Description(Placement place)
+        string Description(Placement place, bool concise = false)
         {
             var person = people[place.PersonId];
             var parent = place.ParentPlacementId is Guid parentId && byPlace.TryGetValue(parentId, out var parentPlace) && people.TryGetValue(parentPlace.PersonId, out var parentPerson) ? parentPerson.Name : place.ParentPlacementId is null ? parents.Where(x => x.ChildId == person.Id).Select(x => people.TryGetValue(x.ParentId, out var father) ? father.Name : "父资料缺失").SingleOrDefault() ?? "未记录" : "父位置缺失";
             var kind = successions.Any(x => x.BirthPlacementId == place.Id) ? "出生引用" : successions.Any(x => x.HeirPlacementId == place.Id) ? "嗣位" : tiaos.Any(x => x.TiaoPlacementId == place.Id) ? "祧位" : place.ParentPlacementId is null ? "根" : "普通位置";
+            if (concise) return $"{person.Name} · {(person.ExplicitGeneration is int generationNumber ? $"第{generationNumber}世" : "世代未记录")} · 父：{parent}";
             var path = new List<string>(); var seen = new HashSet<Guid>(); var current = place;
             while (current.ParentPlacementId is Guid p)
             {
@@ -84,7 +85,7 @@ public sealed class IsolatedSearchLocationStore(IsolatedTestDatabase database) :
             if (place.PersonId == hiddenFather || defaultGeneration is int generation && person.ExplicitGeneration != generation) continue;
             var description = Description(place);
             if (person.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
-                results.Add(new(genealogyId, lineageId, person.Id, place.Id, null, null, description, Evidence(place)));
+                results.Add(new(genealogyId, lineageId, person.Id, place.Id, null, null, includeSpouses ? Description(place, true) : description, Evidence(place)));
             foreach (var union in includeSpouses ? unions.Where(x => x.FatherId == person.Id) : Enumerable.Empty<SpouseUnion>())
             {
                 if (!people.TryGetValue(union.SpouseId, out var spouse)) throw new InvalidOperationException("配偶身份缺失，请核实。");
@@ -95,7 +96,7 @@ public sealed class IsolatedSearchLocationStore(IsolatedTestDatabase database) :
                 var groupUnions = unions.Where(x => x.FatherId == person.Id).ToArray();
                 if (ordered.Length != groupUnions.Length || !ordered.Select(x => x.Position).SequenceEqual(Enumerable.Range(1, ordered.Length)) || !ordered.Select(x => x.UnionId).ToHashSet().SetEquals(groupUnions.Select(x => x.Id)))
                     throw new InvalidOperationException("配偶排序异常，请核实。");
-                var label = $"配偶：{spouse.Name} · 配偶人物：{spouse.Id:D} · 婚配：{union.Id:D} · 定位：{description}";
+                var label = $"{spouse.Name} · 配偶：{person.Name}";
                 results.Add(new(genealogyId, lineageId, person.Id, place.Id, spouse.Id, union.Id, label, System.Text.Json.JsonSerializer.Serialize(new { Place = Evidence(place), spouse.Name, spouse.Sex, union.Id, Order = ordered.Select(x => new { x.UnionId, x.Position }).ToArray() })));
             }
         }

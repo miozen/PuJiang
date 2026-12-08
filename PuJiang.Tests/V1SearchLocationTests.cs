@@ -95,6 +95,9 @@ public sealed class V1SearchLocationTests
         Assert.Equal(4, all.Count);
         Assert.DoesNotContain(all, x => x.PersonId == spouse.PersonId || x.SpouseId != null);
         Assert.Empty(await store.SearchPlacementsAsync(g, l, "虚构配偶"));
+        var spouseResult = Assert.Single(await store.SearchAsync(g, l, "虚构配偶"));
+        Assert.Equal("虚构配偶 · 配偶：冯同名", spouseResult.Label);
+        Assert.Equal(spouse.PersonId, spouseResult.SpouseId); Assert.Equal(spouse.UnionId, spouseResult.UnionId);
         Assert.Equal(2, (await store.SearchPlacementsAsync(g, l, " 同名 ")).Count);
         var positions = await store.SearchPlacementsAsync(g, l, "冯子");
         Assert.Equal(2, positions.Count);
@@ -124,8 +127,8 @@ public sealed class V1SearchLocationTests
         var search = new SearchLocationApplication(new IsolatedSearchLocationStore(db));
         var initial = await search.SearchAsync(g, l, " 同名 ");
         Assert.Equal(2, initial.Count); Assert.DoesNotContain(initial, x => x.PersonId == outside);
-        Assert.Contains(firstPlace.ToString("D"), Assert.Single(initial, x => x.PersonId == first).Label);
-        Assert.Contains(secondPlace.ToString("D"), Assert.Single(initial, x => x.PersonId == second).Label);
+        Assert.All(initial, x => Assert.Equal("冯同名 · 第2世 · 父：冯父", x.Label));
+        Assert.Equal(2, initial.Select(x => x.PlacementId).Distinct().Count());
         Assert.Empty(await search.SearchAsync(g, l, "tongming"));
         var previous = Assert.Single(initial, x => x.PersonId == first);
         await using (var c = db.OpenContext()) { var place = await c.Placements.SingleAsync(x => x.Id == firstPlace); place.Detach(); await c.SaveChangesAsync(); }
@@ -159,10 +162,10 @@ public sealed class V1SearchLocationTests
         var search=new SearchLocationApplication(new IsolatedSearchLocationStore(db));
         var heirs=await search.SearchAsync(g,l,"嗣子"); var tiaos=await search.SearchAsync(g,l,"祧子");
         Assert.Equal(2,heirs.Count); Assert.All(heirs,x=>Assert.Equal(one.PersonId,x.PersonId));
-        Assert.Contains(heirs,x=>x.PlacementId==one.PlacementId && x.Label.Contains("出生引用"));
-        Assert.Contains(heirs,x=>x.PlacementId==heir.HeirPlacementId && x.Label.Contains("嗣位"));
+        Assert.Contains(heirs,x=>x.PlacementId==one.PlacementId && x.Label.Contains("父：冯生父"));
+        Assert.Contains(heirs,x=>x.PlacementId==heir.HeirPlacementId && x.Label.Contains("父：冯继父"));
         Assert.Equal(2,tiaos.Count); Assert.All(tiaos,x=>Assert.Equal(two.PersonId,x.PersonId));
         Assert.Contains(tiaos,x=>x.PlacementId==two.PlacementId);
-        Assert.Contains(tiaos,x=>x.PlacementId==tiaoResult.PlacementId && x.Label.Contains("祧位"));
+        Assert.Contains(tiaos,x=>x.PlacementId==tiaoResult.PlacementId && x.Label.Contains("父：冯继父"));
     }
 }
