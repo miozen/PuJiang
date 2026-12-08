@@ -51,12 +51,13 @@ internal static class V1AppReopenWorker
                             var childApp = new ChildApplication(new IsolatedChildStore(sample.Database));
                             var secondChild = await childApp.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, second, secondRoot.PersonId, secondRoot.PlacementId, RootNameMode.Named, "冯虚构子", 0, 3, 2));
                             await childApp.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, second, secondChild.PersonId, secondChild.PlacementId, RootNameMode.Named, "冯虚构孙", 0, 4, 3));
+                            await childApp.ExecuteAsync(new(Guid.NewGuid(), sample.GenealogyId, second, secondRoot.PersonId, secondRoot.PlacementId, RootNameMode.Named, "冯虚构目标", 0, 3, 2));
                         }
                         var list = await lineages.ListAsync(sample.GenealogyId);
                         if (list.Count != 2) throw new InvalidOperationException("没有读取到两条谱系。");
                         var secondId = list.Single(x => x.Name == "虚构第二谱").Id;
                         await window.SwitchLineageForTest(secondId);
-                        if (!window.HomeVisibleForTest || !window.HomeTextForTest.Contains("人物总数：3")) throw new InvalidOperationException("第二谱首页异常。");
+                        if (!window.HomeVisibleForTest || !window.HomeTextForTest.Contains("人物总数：4")) throw new InvalidOperationException("第二谱首页异常。");
                         var secondRoots = await roots.ReadAsync(sample.GenealogyId, secondId);
                         if (secondRoots.Nodes.Single().Name != "冯乙") throw new InvalidOperationException("第二谱首节点异常。");
                         await window.EnterCanvasForTest(secondRoots.Nodes.Single());
@@ -73,6 +74,34 @@ internal static class V1AppReopenWorker
                             window.SetViewportForTest(1.6, 0); window.CaptureViewportForTest();
                         }
                         if (window.CollapsedForTest(secondRoots.Nodes.Single().PlacementId) || !window.CollapsedForTest(secondChildNode.PlacementId)) throw new InvalidOperationException("重开后自动展开或折叠状态未恢复。");
+                        var allChildren = await new ChildApplication(new IsolatedChildStore(sample.Database)).ReadAsync(sample.GenealogyId, secondId);
+                        var grandchild = allChildren.Single(x => x.Name == "冯虚构孙");
+                        var target = allChildren.Single(x => x.Name == "冯虚构目标");
+                        if (phase == "create")
+                        {
+                            await window.SearchForTest("虚构孙");
+                            await window.LocateSearchForTest(window.SearchResultsForTest.Single());
+                            if (window.FocusForTest.Person != grandchild.PersonId || window.FocusForTest.Placement != grandchild.PlacementId) throw new InvalidOperationException("搜索定位身份异常。");
+                            var editor = window.ArchiveEditorForTest as V1PersonArchiveEditor ?? throw new InvalidOperationException("未打开人物档案。");
+                            for (var i = 0; i < 500 && !editor.LoadedForTest; i++) await Task.Delay(10);
+                            if (!editor.LoadedForTest) throw new InvalidOperationException("人物档案加载超时。");
+                            editor.FieldForTest("birth_time").Text = "虚构生年原文";
+                            await editor.SaveForTest("birth_time");
+                            await window.DetachForTest(grandchild.PersonId, grandchild.PlacementId);
+                            if (!window.StatusForTest.Contains("已保存")) throw new InvalidOperationException("拆支未保存：" + window.StatusForTest);
+                            await window.AttachForTest(grandchild.PersonId, grandchild.PlacementId, target.PlacementId);
+                            if (!window.StatusForTest.Contains("已保存")) throw new InvalidOperationException("挂接未保存：" + window.StatusForTest);
+                            if (!window.CollapsedForTest(secondChildNode.PlacementId)) await window.ToggleExpansionForTest(secondChildNode.PlacementId);
+                        }
+                        else
+                        {
+                            if (grandchild.ParentPlacementId != target.PlacementId) throw new InvalidOperationException("重开后挂接位置异常。");
+                            var archive = await new PersonArchiveApplication(new IsolatedPersonArchiveStore(sample.Database)).ReadAsync(sample.GenealogyId, secondId, grandchild.PersonId, grandchild.PlacementId);
+                            if (archive.Single(x => x.Key == "birth_time").Value != "虚构生年原文") throw new InvalidOperationException("重开后人物资料异常。");
+                            await window.SearchForTest("虚构孙");
+                            await window.LocateSearchForTest(window.SearchResultsForTest.Single());
+                            if (window.FocusForTest.Person != grandchild.PersonId || window.FocusForTest.Placement != grandchild.PlacementId) throw new InvalidOperationException("重开后搜索定位身份异常。");
+                        }
                         await window.SwitchLineageForTest(sample.LineageId);
                         if (!window.HomeTextForTest.Contains("人物总数：1")) throw new InvalidOperationException("第一谱首页异常。");
                         var firstRoots = await roots.ReadAsync(sample.GenealogyId, sample.LineageId);
@@ -82,7 +111,7 @@ internal static class V1AppReopenWorker
                             await window.EnterCanvasForTest(firstRoots.Nodes.Single());
                             window.SetViewportForTest(1.4, 0); window.CaptureViewportForTest();
                         }
-                        Console.WriteLine($"V1_REOPEN_OK {phase} {sample.GenealogyId} {sample.LineageId} {secondId}");
+                        Console.WriteLine($"V1_REOPEN_OK {phase} {sample.GenealogyId} {sample.LineageId} {secondId} {grandchild.PersonId} {grandchild.PlacementId} {target.PlacementId}");
                         verified = true; main.Close();
                     }
                     catch (Exception e) { failure = e; app.Shutdown(-1); }
