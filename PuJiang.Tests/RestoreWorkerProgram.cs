@@ -44,6 +44,8 @@ internal static class RestoreWorkerProgram
             return await WpfAppExitWorker.RunAsync(args[1], args[2]);
         if (args.Length == 3 && args[0] == "--v1-app-reopen")
             return await V1AppReopenWorker.RunAsync(args[1], args[2]);
+        if (args.Length == 3 && args[0] == "--v1-delete-reopen")
+            return await V1OrdinaryDeleteReopenWorker.RunAsync(args[1], args[2]);
         if (args.Length == 3 && args[0] == "--v1-birth-reopen")
             return await V1BirthReferenceReopenWorker.RunAsync(args[1], args[2]);
         if (args.Length == 3 && args[0] == "--v1-heir-tiao-reopen")
