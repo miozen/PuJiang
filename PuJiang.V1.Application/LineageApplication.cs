@@ -2,7 +2,7 @@ using PuJiang.Domain;
 namespace PuJiang.V1.Application;
 
 public sealed record CreateLineage(Guid OperationId, Guid GenealogyId, string Name, string Category, string Region, string Topic, string Hall, string Notes);
-public sealed record LineageSummary(Guid Id, string Name) { public string Label => Name + " · " + Id.ToString("N")[..8]; }
+public sealed record LineageSummary(Guid Id, string Name) { public string Label => Name; }
 public sealed record UpdateLineage(Guid OperationId, Guid GenealogyId, Guid LineageId, string Name, string Category, string Region, string Topic, string Hall, string Notes, string ExpectedEvidence);
 public sealed record LineageActivityView(string Kind, string Detail, DateTimeOffset OccurredAt);
 public sealed record LineageHome(Guid Id, string Name, string Category, string Region, string Topic, string Hall, string Notes, string Surname, int Total, int Male, int Female, int Unknown, IReadOnlyList<RootNode> Roots, IReadOnlyList<LineageActivityView> Activities);

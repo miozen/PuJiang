@@ -683,6 +683,45 @@ public sealed class V1FirstRootWindowTests
         Assert.Equal(15, (await verify.People.SingleAsync(x => x.Id == child.PersonId)).ExplicitGeneration);
     }
     [Fact, Trait("Category", "UI")]
+    public async Task Identically_named_lineages_remain_distinct_when_selected_from_the_list()
+    {
+        var (db,g,l)=await CreateAsync();using var owned=db;
+        var lines=new LineageApplication(new IsolatedLineageStore(db));var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));
+        var second=await lines.CreateAsync(new(Guid.NewGuid(),g,"虚构谱系","西房","虚构西村","主题","",""));
+        var firstRoot=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"冯第一谱首",1));
+        var secondRoot=await roots.ExecuteAsync(new(Guid.NewGuid(),g,second,RootNameMode.Named,"冯第二谱首",1));
+        await RunSta(async()=>
+        {
+            var window=new V1FirstRootWindow(roots,g,l,"冯",new ChildApplication(new IsolatedChildStore(db)),lineages:lines);window.Show();
+            try
+            {
+                await window.ReadyForTest;
+                var list=window.LineageListForTest;
+                var items=list.Items.OfType<LineageSummary>().ToArray();
+                Assert.Equal(2,items.Length);Assert.All(items,x=>Assert.Equal("虚构谱系",x.Label));
+                Assert.Equal(new[]{l,second}.Order(),items.Select(x=>x.Id).Order());
+                list.SelectedItem=items.Single(x=>x.Id==second);
+                for(var i=0;i<500 && (window.LineageForTest!=second || !window.HomeVisibleForTest || !list.IsEnabled);i++)await Task.Delay(10);
+                Assert.Equal(second,window.LineageForTest);Assert.Contains("西房",window.HomeTextForTest);
+                await window.EnterCanvasForTest(new(secondRoot.PersonId,secondRoot.PlacementId,"冯第二谱首"));
+                Assert.Equal(secondRoot.PersonId,window.FocusForTest.Person);
+                var secondHome=await lines.ReadHomeAsync(g,second);
+                await lines.UpdateAsync(new(Guid.NewGuid(),g,second,"虚构谱系","西房","更新的虚构地区","主题","","",LineageApplication.Evidence(secondHome)));
+                Assert.Equal("更新的虚构地区",(await lines.ReadHomeAsync(g,second)).Region);
+                Assert.NotEqual("更新的虚构地区",(await lines.ReadHomeAsync(g,l)).Region);
+                items=list.Items.OfType<LineageSummary>().ToArray();list.SelectedItem=items.Single(x=>x.Id==l);
+                for(var i=0;i<500 && (window.LineageForTest!=l || !window.HomeVisibleForTest || !list.IsEnabled);i++)await Task.Delay(10);
+                Assert.Equal(l,window.LineageForTest);await window.EnterCanvasForTest(new(firstRoot.PersonId,firstRoot.PlacementId,"冯第一谱首"));
+                Assert.Equal(firstRoot.PersonId,window.FocusForTest.Person);
+            }
+            finally{window.Close();}
+            var reopened=new V1FirstRootWindow(roots,g,l,"冯",new ChildApplication(new IsolatedChildStore(db)),lineages:lines);reopened.Show();
+            try { await reopened.ReadyForTest;var items=reopened.LineageListForTest.Items.OfType<LineageSummary>().ToArray();Assert.Equal(2,items.Length);Assert.All(items,x=>Assert.Equal("虚构谱系",x.Label));Assert.Equal(new[]{l,second}.Order(),items.Select(x=>x.Id).Order()); }
+            finally{reopened.Close();}
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
     public async Task Switching_lineages_shows_isolated_home_and_opens_root()
     {
         var (db,g,l)=await CreateAsync();var lines=new LineageApplication(new IsolatedLineageStore(db));var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));

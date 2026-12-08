@@ -1291,6 +1291,7 @@ public sealed partial class V1FirstRootWindow : Window
     internal Button AddChildButtonForTest => _addChild;
     internal Task RetryBranchForTest() => SubmitBranchAsync();
     internal Task SwitchLineageForTest(Guid id) => SwitchLineageAsync(id);
+    internal ListBox LineageListForTest => _lineageList;
     internal async Task DetachForTest(Guid person, Guid placement)
     {
         var node = _childNodes.Single(x => x.PersonId == person && x.PlacementId == placement); var snapshot = _orderSnapshots[node.ParentPlacementId];
