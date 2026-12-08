@@ -30,11 +30,14 @@ public sealed class V1SearchLocationTests
             var all = await app.SearchAttachCandidatesAsync(g, l, child, operation, "");
             Assert.DoesNotContain(all, x => x.PersonId == father);
             Assert.Contains(all, x => x.PersonId == other && x.PlacementId == otherPlace);
+            Assert.All(all, x => { Assert.DoesNotContain("路径：", x.Label); Assert.DoesNotContain("位置：", x.Label); Assert.Contains("世", x.Label); Assert.Contains("父：", x.Label); });
             var matching = await app.SearchAttachCandidatesAsync(g, l, child, operation, "同名父亲");
             Assert.Single(matching); Assert.Equal(other, matching[0].PersonId);
         }
         var ordinary = await app.SearchAttachCandidatesAsync(g, l, child, "birth", "同名父亲");
         Assert.Equal(2, ordinary.Count(x => x.PersonId == father)); Assert.Contains(ordinary, x => x.PersonId == other);
+        Assert.Equal(3, ordinary.Select(x => x.PlacementId).Distinct().Count());
+        Assert.All(ordinary, x => Assert.Equal("同名父亲 · 第1世 · 父：未记录", x.Label));
         await using (var c = db.OpenContext()) { c.BiologicalParents.RemoveRange(c.BiologicalParents.Where(x => x.ChildId == child)); await c.SaveChangesAsync(); }
         await Assert.ThrowsAsync<InvalidOperationException>(() => app.SearchAttachCandidatesAsync(g, l, child, "tiao", ""));
         await Assert.ThrowsAsync<InvalidOperationException>(() => app.SearchAttachCandidatesAsync(g, l, child, "succession", ""));
@@ -101,9 +104,9 @@ public sealed class V1SearchLocationTests
         Assert.Equal(2, (await store.SearchPlacementsAsync(g, l, " 同名 ")).Count);
         var positions = await store.SearchPlacementsAsync(g, l, "冯子");
         Assert.Equal(2, positions.Count);
-        Assert.Contains(positions, x => x.PlacementId == child.PlacementId && x.Label.Contains("出生引用"));
-        Assert.Contains(positions, x => x.PlacementId == heir.HeirPlacementId && x.Label.Contains("嗣位"));
-        Assert.All(positions, x => Assert.Contains(x.PlacementId.ToString("D"), x.Label));
+        Assert.Contains(positions, x => x.PlacementId == child.PlacementId && x.Label.Contains("父：冯同名"));
+        Assert.Contains(positions, x => x.PlacementId == heir.HeirPlacementId && x.Label.Contains("父：冯同名"));
+        Assert.All(positions, x => { Assert.DoesNotContain("路径：", x.Label); Assert.DoesNotContain(x.PlacementId.ToString("D"), x.Label); });
     }
     [Fact]
     public async Task Search_distinguishes_namesakes_and_rechecks_changed_context_with_lineage_isolation()

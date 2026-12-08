@@ -83,9 +83,8 @@ public sealed class IsolatedSearchLocationStore(IsolatedTestDatabase database) :
         {
             if (!people.TryGetValue(place.PersonId, out var person)) throw new InvalidOperationException("人物位置引用无效，请核实。");
             if (place.PersonId == hiddenFather || defaultGeneration is int generation && person.ExplicitGeneration != generation) continue;
-            var description = Description(place);
             if (person.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
-                results.Add(new(genealogyId, lineageId, person.Id, place.Id, null, null, includeSpouses ? Description(place, true) : description, Evidence(place)));
+                results.Add(new(genealogyId, lineageId, person.Id, place.Id, null, null, Description(place, true), Evidence(place)));
             foreach (var union in includeSpouses ? unions.Where(x => x.FatherId == person.Id) : Enumerable.Empty<SpouseUnion>())
             {
                 if (!people.TryGetValue(union.SpouseId, out var spouse)) throw new InvalidOperationException("配偶身份缺失，请核实。");
