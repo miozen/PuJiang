@@ -1217,7 +1217,7 @@ public sealed partial class V1FirstRootWindow : Window
                 var heirMother = new ComboBox { Margin = new Thickness(0, 8, 0, 0), MinWidth = 160 };
                 if (info.MotherId is null && !info.MotherCleared) heirMother.Items.Add(new MotherChoice(null, "嗣母：未记录", true));
                 heirMother.Items.Add(new MotherChoice(null, "嗣母：主动清空"));
-                foreach (var candidate in info.Candidates) heirMother.Items.Add(new MotherChoice(candidate.PersonId, "嗣母：" + candidate.Name + " · " + candidate.PersonId.ToString("N")[..8]));
+                foreach (var candidate in info.Candidates) heirMother.Items.Add(new MotherChoice(candidate.PersonId, candidate.Name.Length == 0 ? "（未填写姓名）" : candidate.Name));
                 var chosen = heirMother.Items.Cast<MotherChoice>().FirstOrDefault(x => x.Id == info.MotherId && (info.MotherId is not null || x.Unspecified == !info.MotherCleared));
                 if (chosen is null) personPanel.Children.Add(new TextBlock { Text = "已记录嗣母不在当前有效配偶候选中；原关系保留。", TextWrapping = TextWrapping.Wrap });
                 heirMother.SelectedItem = chosen;
@@ -1228,6 +1228,7 @@ public sealed partial class V1FirstRootWindow : Window
                     _pendingHeirMother = new(Guid.NewGuid(), _genealogy, _lineage, info.Id, choice.Id, info.MotherId, info.MotherCleared, info.Evidence);
                     await SubmitSuccessionAsync();
                 };
+                personPanel.Children.Add(new TextBlock { Text = "嗣母", Margin = new Thickness(0, 8, 0, 0) });
                 personPanel.Children.Add(heirMother);
                 return;
             }
@@ -1239,7 +1240,7 @@ public sealed partial class V1FirstRootWindow : Window
             var box = new ComboBox { Margin = new Thickness(0, 8, 0, 0), MinWidth = 160 };
             if (child.MotherId is null && !child.MotherExplicitlyCleared) box.Items.Add(new MotherChoice(null, "生母：未记录", true));
             box.Items.Add(new MotherChoice(null, "生母：主动清空"));
-            foreach (var choice in choices) box.Items.Add(new MotherChoice(choice.PersonId, "生母：" + (choice.Name.Length == 0 ? "（未填写姓名）" : choice.Name) + " · " + choice.PersonId.ToString("N")[..8]));
+            foreach (var choice in choices) box.Items.Add(new MotherChoice(choice.PersonId, choice.Name.Length == 0 ? "（未填写姓名）" : choice.Name));
             var selected = box.Items.Cast<MotherChoice>().FirstOrDefault(x => x.Id == child.MotherId && (child.MotherId is not null || x.Unspecified == !child.MotherExplicitlyCleared));
             if (selected is null)
                 personPanel.Children.Add(new TextBlock { Text = "已记录生母不在当前父亲的有效配偶候选中；原关系保留，可选择配偶或主动清空。", TextWrapping = TextWrapping.Wrap });
@@ -1252,6 +1253,7 @@ public sealed partial class V1FirstRootWindow : Window
                 _pendingMother = new(Guid.NewGuid(), _genealogy, _lineage, parentPerson, child.ParentPlacementId, child.PersonId, choice.Id, child.MotherId, child.MotherExplicitlyCleared);
                 await SubmitFamilyAsync();
             };
+            personPanel.Children.Add(new TextBlock { Text = "生母", Margin = new Thickness(0, 8, 0, 0) });
             personPanel.Children.Add(box);
         }
         catch (Exception error)
@@ -1382,6 +1384,8 @@ public sealed partial class V1FirstRootWindow : Window
     }
     internal IReadOnlyList<Guid> MotherCandidateIdsForTest => PanelChildren(_familyDetails).OfType<ComboBox>()
         .SelectMany(x => x.Items.OfType<MotherChoice>()).Where(x => x.Id is not null).Select(x => x.Id!.Value).ToArray();
+    internal IReadOnlyList<string> MotherChoiceLabelsForTest => PanelChildren(_familyDetails).OfType<ComboBox>()
+        .SelectMany(x => x.Items.OfType<MotherChoice>()).Select(x => x.Label).ToArray();
     internal async Task EditProfileForTest(string name, PersonSex sex)
     {
         var text = PanelChildren(_familyDetails).OfType<TextBox>().Single();

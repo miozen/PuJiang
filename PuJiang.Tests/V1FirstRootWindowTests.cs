@@ -1059,6 +1059,50 @@ public sealed class V1FirstRootWindowTests
         });
     }
     [Fact, Trait("Category", "UI")]
+    public async Task Same_named_birth_and_heir_mothers_keep_distinct_identity_and_clear_state()
+    {
+        var (db,g,l)=await CreateAsync();using var owned=db;
+        var roots=new FirstRootApplication(new IsolatedFirstRootStore(db));var children=new ChildApplication(new IsolatedChildStore(db));
+        var spouses=new SpouseApplication(new IsolatedSpouseStore(db));var succession=new SuccessionApplication(new IsolatedSuccessionStore(db));
+        var father=await roots.ExecuteAsync(new(Guid.NewGuid(),g,l,RootNameMode.Named,"冯生父",1));
+        var child=await children.ExecuteAsync(new(Guid.NewGuid(),g,l,father.PersonId,father.PlacementId,RootNameMode.Named,"冯子",0,2,1));
+        var first=await spouses.AddAsync(new(Guid.NewGuid(),g,l,father.PersonId,father.PlacementId,RootNameMode.Named,"虚构同名生母"));
+        var second=await spouses.AddAsync(new(Guid.NewGuid(),g,l,father.PersonId,father.PlacementId,RootNameMode.Named,"虚构同名生母"));
+        var heirFather=Guid.NewGuid();var heirPlace=Guid.NewGuid();
+        await using(var c=db.OpenContext()){var p=new Person(heirFather,l,"冯嗣父",PersonSex.Male);p.SetGeneration(1);c.People.Add(p);c.Placements.Add(new Placement(heirPlace,l,heirFather));await c.SaveChangesAsync();}
+        var h1=await spouses.AddAsync(new(Guid.NewGuid(),g,l,heirFather,heirPlace,RootNameMode.Named,"虚构同名嗣母"));
+        var h2=await spouses.AddAsync(new(Guid.NewGuid(),g,l,heirFather,heirPlace,RootNameMode.Named,"虚构同名嗣母"));
+        var preview=await succession.PreviewAsync(g,l,child.PersonId,child.PlacementId,heirPlace);
+        var heir=await succession.CreateAsync(new(Guid.NewGuid(),g,l,child.PersonId,child.PlacementId,heirPlace,preview.Evidence));
+        await RunSta(async()=>
+        {
+            V1FirstRootWindow Create()=>new(roots,g,l,"冯",children,spouses,succession:succession);
+            var w=Create();w.Show();
+            try
+            {
+                await w.ReadyForTest;await w.SelectForTest(child.PersonId,child.PlacementId);
+                Assert.Equal(new[]{first.PersonId,second.PersonId},w.MotherCandidateIdsForTest);
+                Assert.Contains("生母",w.FamilyTextForTest.Split('\n'));
+                Assert.Equal(2,w.MotherChoiceLabelsForTest.Count(x=>x=="虚构同名生母"));
+                Assert.Contains("生母：主动清空",w.MotherChoiceLabelsForTest);
+                await w.ChooseMotherForTest(second.PersonId);Assert.Equal(second.PersonId,Assert.Single(await children.ReadAsync(g,l),x=>x.PlacementId==child.PlacementId).MotherId);
+                await w.ChooseMotherForTest(null);Assert.True(Assert.Single(await children.ReadAsync(g,l),x=>x.PlacementId==child.PlacementId).MotherExplicitlyCleared);
+                await w.ChooseMotherForTest(second.PersonId);Assert.Equal(second.PersonId,Assert.Single(await children.ReadAsync(g,l),x=>x.PlacementId==child.PlacementId).MotherId);
+                await w.SelectForTest(child.PersonId,heir.HeirPlacementId);
+                Assert.Equal(new[]{h1.PersonId,h2.PersonId},w.MotherCandidateIdsForTest);
+                Assert.Contains("嗣母",w.FamilyTextForTest.Split('\n'));
+                Assert.Equal(2,w.MotherChoiceLabelsForTest.Count(x=>x=="虚构同名嗣母"));
+                Assert.Contains("嗣母：主动清空",w.MotherChoiceLabelsForTest);
+                await w.ChooseMotherForTest(h2.PersonId);Assert.Equal(h2.PersonId,(await succession.ReadAsync(g,l,heir.HeirPlacementId))!.MotherId);
+                await w.ChooseMotherForTest(null);Assert.True((await succession.ReadAsync(g,l,heir.HeirPlacementId))!.MotherCleared);
+                await w.ChooseMotherForTest(h2.PersonId);Assert.Equal(second.PersonId,Assert.Single(await children.ReadAsync(g,l),x=>x.PlacementId==child.PlacementId).MotherId);
+            }
+            finally{w.Close();}
+            w=Create();w.Show();try{await w.ReadyForTest;await w.SelectForTest(child.PersonId,child.PlacementId);Assert.Equal(second.PersonId,Assert.Single(await children.ReadAsync(g,l),x=>x.PlacementId==child.PlacementId).MotherId);await w.SelectForTest(child.PersonId,heir.HeirPlacementId);Assert.Equal(h2.PersonId,(await succession.ReadAsync(g,l,heir.HeirPlacementId))!.MotherId);Assert.Equal(2,w.MotherChoiceLabelsForTest.Count(x=>x=="虚构同名嗣母"));}finally{w.Close();}
+        });
+    }
+
+    [Fact, Trait("Category", "UI")]
     public async Task Child_mother_selector_only_offers_current_fathers_spouses()
     {
         var (db, g, l) = await CreateAsync();
