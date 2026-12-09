@@ -990,9 +990,10 @@ public sealed partial class V1FirstRootWindow : Window
             if (version != _detailsVersion || _personId != owner || _placementId != placement || _profileDirty || _saving || HasPending || _input is not null) return;
             _selectedSpouseId = spouse; _saveCurrentEditor = null; _archiveEditor = null; _annotationEditor = null; _familyDetails.Children.Clear();
             _details.Text = $"姓名：{profile.Name}（配偶）";
+            var personPanel = AddPersonDetailsSection();
+            AddProfileEditor(profile, "配偶姓名 / 性别", personPanel);
             var selectedUnion = _visibleSpouses.SingleOrDefault(x => x.PersonId == spouse);
             if (selectedUnion is not null) AddMarriageDescriptionButton(owner, placement, selectedUnion);
-            AddProfileEditor(profile, "配偶姓名 / 性别");
             UpdateButtons(); RenderCanvas();
         }
         catch (Exception error) { _status.Text = $"配偶资料读取失败：{error.Message}"; }
@@ -1012,6 +1013,13 @@ public sealed partial class V1FirstRootWindow : Window
         _panelExpanded = expanded; _panelToggle.Content = expanded ? "收起面板" : "展开面板";
         UpdatePanelWidth(); _archiveEditor?.SetExpanded(expanded);
         if (_personDetailsScroll is not null) _personDetailsScroll.MaxHeight = expanded ? 470 : 360;
+    }
+    private StackPanel AddPersonDetailsSection()
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+        _personDetailsScroll = new ScrollViewer { Content = panel, MaxHeight = _panelExpanded ? 470 : 360, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        _familyDetails.Children.Add(new GroupBox { Header = "本人信息", Content = _personDetailsScroll, Margin = new Thickness(0, 6, 0, 0) });
+        return panel;
     }
     private sealed class SexLabelConverter : IValueConverter
     {
@@ -1096,9 +1104,7 @@ public sealed partial class V1FirstRootWindow : Window
         _rootFatherInput = null; _rootMotherInput = null;
         _visibleSpouses = Array.Empty<SpouseNode>(); _spouseRevision = 0;
         if (_spouses is null || _personId is not Guid person || _placementId is not Guid placement) return;
-        var personPanel = new StackPanel { Margin = new Thickness(0, 0, 12, 0) }; var spousePanel = new StackPanel(); var childrenPanel = new StackPanel();
-        _personDetailsScroll = new ScrollViewer { Content = personPanel, MaxHeight = _panelExpanded ? 470 : 360, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        _familyDetails.Children.Add(new GroupBox { Header = "本人信息", Content = _personDetailsScroll, Margin = new Thickness(0, 6, 0, 0) });
+        var personPanel = AddPersonDetailsSection(); var spousePanel = new StackPanel(); var childrenPanel = new StackPanel();
         _familyDetails.Children.Add(new GroupBox { Header = "配偶信息", Content = spousePanel, Margin = new Thickness(0, 6, 0, 0) });
         _familyDetails.Children.Add(new GroupBox { Header = "子女信息", Content = childrenPanel, Margin = new Thickness(0, 6, 0, 0) });
         try
@@ -1371,6 +1377,8 @@ public sealed partial class V1FirstRootWindow : Window
     internal V1PersonArchiveEditor? ArchiveEditorForTest => _archiveEditor;
     internal void SetPanelExpandedForTest(bool expanded) => SetPanelExpanded(expanded);
     internal double PanelWidthForTest => _profileColumn.Width.Value;
+    internal ScrollViewer? PersonDetailsScrollForTest => _personDetailsScroll;
+    internal Button? MarriageDescriptionButtonForTest => PanelChildren(_familyDetails).OfType<Button>().FirstOrDefault(x => Equals(x.Content, "编辑配偶关系描述"));
     internal V1PlacementAnnotationsEditor? AnnotationEditorForTest => _annotationEditor;
     internal IReadOnlyList<string> SectionTitlesForTest => _familyDetails.Children.OfType<GroupBox>().Select(x=>x.Header?.ToString()??"").ToArray();
     internal bool CanAddChildForTest => _addChild.IsEnabled;

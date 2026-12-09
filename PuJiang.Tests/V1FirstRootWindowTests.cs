@@ -1574,13 +1574,16 @@ public sealed class V1FirstRootWindowTests
         var spouse=await spouses.AddAsync(new(Guid.NewGuid(),g,l,root.PersonId,root.PlacementId,RootNameMode.Named,"虚构配偶"));
         await RunSta(async()=>
         {
-            var w=new V1FirstRootWindow(roots,g,l,"林",children,spouses,profiles,archive:archive,portraits:new IsolatedPortraitStore(db));w.Show();
+            var w=new V1FirstRootWindow(roots,g,l,"林",children,spouses,profiles,archive:archive,portraits:new IsolatedPortraitStore(db),marriageDescriptions:new IsolatedMarriageDescriptionStore(db));w.Show();
             try
             {
                 await w.ReadyForTest;await w.SelectForTest(root.PersonId,root.PlacementId);
                 var editor=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
                 for(var i=0;i<500&&!editor.LoadedForTest;i++)await Task.Delay(10);
                 Assert.True(editor.LoadedForTest);Assert.False(editor.ExpandedForTest);
+                Assert.Equal(new[]{"本人信息","配偶信息","子女信息"},w.SectionTitlesForTest);
+                var mainScroll=Assert.IsType<System.Windows.Controls.ScrollViewer>(w.PersonDetailsScrollForTest);
+                Assert.Equal(360,mainScroll.MaxHeight);
                 editor.FieldForTest("birth_time").Text="虚构日期";
                 w.SetPanelExpandedForTest(true);Assert.True(editor.ExpandedForTest);Assert.True(w.PanelWidthForTest>300);
                 Assert.Equal("虚构日期",editor.FieldForTest("birth_time").Text);Assert.False(w.CanCloseForOwner());
@@ -1590,6 +1593,15 @@ public sealed class V1FirstRootWindowTests
                 var spouseEditor=Assert.IsType<V1PersonArchiveEditor>(w.ArchiveEditorForTest);
                 for(var i=0;i<500&&!spouseEditor.LoadedForTest;i++)await Task.Delay(10);
                 Assert.True(spouseEditor.LoadedForTest);Assert.True(spouseEditor.ExpandedForTest);
+                Assert.Equal(new[]{"本人信息"},w.SectionTitlesForTest);
+                var spouseScroll=Assert.IsType<System.Windows.Controls.ScrollViewer>(w.PersonDetailsScrollForTest);
+                Assert.NotSame(mainScroll,spouseScroll);Assert.Equal(470,spouseScroll.MaxHeight);
+                Assert.NotNull(w.MarriageDescriptionButtonForTest);
+                w.Width=760;w.Height=480;w.UpdateLayout();
+                Assert.True(spouseScroll.ScrollableHeight>0);spouseScroll.ScrollToEnd();w.UpdateLayout();Assert.True(spouseScroll.VerticalOffset>0);
+                w.SetPanelExpandedForTest(false);Assert.Equal(360,spouseScroll.MaxHeight);Assert.False(spouseEditor.ExpandedForTest);
+                spouseEditor.FieldForTest("birth_time").Text="配偶虚构日期";await spouseEditor.SaveForTest("birth_time");
+                Assert.Equal("配偶虚构日期",Assert.Single(await archive.ReadAsync(g,l,spouse.PersonId,root.PlacementId),x=>x.Key=="birth_time").Value);
                 Assert.Equal("虚构日期",Assert.Single(await archive.ReadAsync(g,l,root.PersonId,root.PlacementId),x=>x.Key=="birth_time").Value);
             }
             finally{w.Close();}
